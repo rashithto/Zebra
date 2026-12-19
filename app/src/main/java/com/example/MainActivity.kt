@@ -576,6 +576,7 @@ private fun LaunchRoot(
                 privacyState = privacyState,
                 liveState = liveSystemState,
                 onShowMessage = viewModel::showMessage,
+                onRefreshState = viewModel::refreshSystemState,
                 onToggleTorch = viewModel::toggleTorch,
                 onToggleTheme = {
                     val next = if (settings.themeMode == com.example.data.ThemeMode.LIGHT) {

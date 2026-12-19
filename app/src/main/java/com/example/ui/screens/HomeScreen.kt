@@ -130,11 +130,28 @@ import com.example.services.LiveSystemState
 import com.example.services.PrivacyState
 import com.example.services.LaunchAccessibilityService
 import com.example.services.PermissionHelper
+import androidx.compose.material.icons.outlined.AirplanemodeActive
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.BluetoothConnected
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.DoNotDisturbOn
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.ScreenLockRotation
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SignalCellularAlt
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.WifiTethering
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.ui.components.DotGridBackground
 import com.example.ui.components.FlatCard
 import com.example.ui.components.FrostedCard
@@ -2191,11 +2208,35 @@ private fun NothingStatusLine(
 ) {
     val palette = LaunchTokens.palette
     val tint = palette.onSurface.copy(alpha = 0.85f)
-    val leftLabel = when {
-        liveState.hasSim && !liveState.carrierName.isNullOrBlank() -> liveState.carrierName
-        liveState.airplaneModeOn -> "AIRPLANE"
-        else -> ""
+    val dimTint = palette.onSurface.copy(alpha = 0.38f)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val current = System.currentTimeMillis()
+                now = current
+                val delayMs = (60_000L - (current % 60_000L) + 50L).coerceIn(500L, 61_000L)
+                delay(delayMs)
+            }
+        }
     }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val timeText = remember(now / 60_000L, timeFmt) { timeFmt.format(Date(now)) }
+
+    val carrierOrState: String? = when {
+        liveState.airplaneModeOn == true -> "AIRPLANE"
+        liveState.mobileServiceState == "SOS" -> "SOS"
+        liveState.mobileServiceState == "NO SERVICE" -> "No service"
+        liveState.hasSim && !liveState.carrierName.isNullOrBlank() -> liveState.carrierName
+        liveState.hasSim -> null
+        else -> null
+    }
+    val isUnknownCarrier = carrierOrState == null &&
+        liveState.airplaneModeOn == null &&
+        liveState.mobileServiceState == null
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2203,68 +2244,208 @@ private fun NothingStatusLine(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = leftLabel,
-            fontFamily = GeistMonoFontFamily,
-            fontSize = 11.sp,
-            letterSpacing = 0.72.sp,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f, fill = false)
         ) {
-            if (liveState.btPermissionGranted && liveState.bluetoothEnabled) {
+            Text(
+                text = timeText,
+                fontFamily = GeistMonoFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.6.sp,
+                color = tint,
+                maxLines = 1
+            )
+            if (carrierOrState != null) {
+                Text(
+                    text = carrierOrState,
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.6.sp,
+                    color = if (carrierOrState == "SOS") palette.accent else tint.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (isUnknownCarrier) {
+                Text(
+                    text = "—",
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = dimTint,
+                    maxLines = 1
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (liveState.nextAlarmText != null) {
                 Icon(
-                    imageVector = if (liveState.bluetoothConnected) Icons.Outlined.BluetoothConnected else Icons.Outlined.Bluetooth,
-                    contentDescription = if (liveState.bluetoothConnected) "Bluetooth connected" else "Bluetooth on",
-                    tint = if (liveState.bluetoothConnected) tint else tint.copy(alpha = 0.55f),
-                    modifier = Modifier.size(13.dp)
+                    imageVector = Icons.Outlined.Alarm,
+                    contentDescription = "Next alarm ${liveState.nextAlarmText}",
+                    tint = tint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.vpnActive == true) {
+                Icon(
+                    imageVector = Icons.Outlined.VpnKey,
+                    contentDescription = "VPN active",
+                    tint = tint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.hotspotEnabled == true) {
+                Icon(
+                    imageVector = Icons.Outlined.WifiTethering,
+                    contentDescription = "Hotspot on",
+                    tint = tint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.locationEnabled == true) {
+                Icon(
+                    imageVector = Icons.Outlined.LocationOn,
+                    contentDescription = "Location on",
+                    tint = tint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.rotationLocked == true) {
+                Icon(
+                    imageVector = Icons.Outlined.ScreenLockRotation,
+                    contentDescription = "Rotation locked",
+                    tint = tint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.dndEnabled == true) {
+                Icon(
+                    imageVector = Icons.Outlined.DoNotDisturbOn,
+                    contentDescription = "Do Not Disturb on",
+                    tint = palette.accent,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.batterySaverOn == true) {
+                Icon(
+                    imageVector = Icons.Outlined.BatterySaver,
+                    contentDescription = "Battery saver on",
+                    tint = palette.accent,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.airplaneModeOn == true) {
+                Icon(
+                    imageVector = Icons.Outlined.AirplanemodeActive,
+                    contentDescription = "Airplane mode on",
+                    tint = tint,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+            if (liveState.btPermissionGranted && liveState.bluetoothEnabled == true) {
+                val connected = liveState.bluetoothConnected == true
+                Icon(
+                    imageVector = if (connected) Icons.Outlined.BluetoothConnected else Icons.Outlined.Bluetooth,
+                    contentDescription = if (connected) "Bluetooth connected" else "Bluetooth on",
+                    tint = if (connected) tint else tint.copy(alpha = 0.55f),
+                    modifier = Modifier.size(12.dp)
                 )
             }
             if (liveState.wifiConnected) {
                 val wifiAlpha = when (liveState.wifiSignalLevel) {
                     4 -> 1f
-                    3 -> 0.88f
-                    2 -> 0.72f
-                    1 -> 0.55f
-                    else -> 0.42f
+                    3 -> 0.86f
+                    2 -> 0.70f
+                    1 -> 0.52f
+                    0 -> 0.36f
+                    else -> 0.75f
                 }
                 Icon(
                     imageVector = Icons.Outlined.Wifi,
-                    contentDescription = "Wi-Fi level ${liveState.wifiSignalLevel}",
+                    contentDescription = "Wi-Fi signal ${liveState.wifiSignalLevel ?: "unknown"}",
                     tint = tint.copy(alpha = wifiAlpha),
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(12.dp)
                 )
             }
-            if (liveState.hasSim && liveState.mobileConnected) {
+            if (liveState.hasSim && liveState.mobileConnected && liveState.airplaneModeOn != true) {
+                val netType = liveState.mobileNetworkType
+                if (!netType.isNullOrBlank()) {
+                    Text(
+                        text = netType,
+                        fontFamily = GeistMonoFontFamily,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = tint,
+                        maxLines = 1
+                    )
+                }
+                val cellAlpha = when (liveState.mobileSignalLevel) {
+                    4 -> 1f
+                    3 -> 0.86f
+                    2 -> 0.70f
+                    1 -> 0.52f
+                    0 -> 0.36f
+                    else -> 0.75f
+                }
                 Icon(
                     imageVector = Icons.Outlined.SignalCellularAlt,
-                    contentDescription = "Mobile data active",
-                    tint = tint,
-                    modifier = Modifier.size(13.dp)
+                    contentDescription = "Mobile data ${netType ?: "active"}",
+                    tint = tint.copy(alpha = cellAlpha),
+                    modifier = Modifier.size(12.dp)
                 )
             }
             // Pill-shaped live battery indicator (from sticky ACTION_BATTERY_CHANGED)
+            val pct = liveState.batteryPct
+            val charging = liveState.isCharging == true
+            val low = pct != null && pct <= 20
             Box(
                 modifier = Modifier
                     .height(16.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(if (liveState.isCharging) palette.accent else palette.onSurface.copy(alpha = 0.14f))
-                    .border(1.dp, tint.copy(alpha = 0.3f), RoundedCornerShape(50))
-                    .padding(horizontal = 6.dp),
+                    .background(
+                        when {
+                            charging -> palette.accent
+                            pct == null -> palette.onSurface.copy(alpha = 0.06f)
+                            else -> palette.onSurface.copy(alpha = 0.14f)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (pct == null) dimTint else tint.copy(alpha = 0.3f),
+                        RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "${liveState.batteryPct.coerceIn(0, 100)}%",
-                    fontFamily = GeistMonoFontFamily,
-                    fontSize = 9.sp,
-                    letterSpacing = 0.4.sp,
-                    color = if (liveState.isCharging) Color.White else tint
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    if (charging) {
+                        Icon(
+                            imageVector = Icons.Outlined.Bolt,
+                            contentDescription = "Charging",
+                            tint = Color.White,
+                            modifier = Modifier.size(9.dp)
+                        )
+                    }
+                    Text(
+                        text = if (pct != null) "${pct.coerceIn(0, 100)}%" else "—%",
+                        fontFamily = GeistMonoFontFamily,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.3.sp,
+                        color = when {
+                            charging -> Color.White
+                            low -> palette.accent
+                            pct == null -> dimTint
+                            else -> tint
+                        }
+                    )
+                }
             }
         }
     }

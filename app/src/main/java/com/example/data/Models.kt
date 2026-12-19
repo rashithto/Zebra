@@ -219,6 +219,7 @@ data class LauncherSettings(
     val panelTileCornerDp: Int = 24,
     val panelTileSpacingDp: Int = 12,
     val panelLayoutJson: String = "",
+    val directTogglesEnabled: Boolean = false,
     // Control Panel over apps overlay
     val overlayPanelEnabled: Boolean = false,
     val overlayEdgeStripEnabled: Boolean = true,

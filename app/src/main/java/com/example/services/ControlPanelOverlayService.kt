@@ -802,18 +802,22 @@ class ControlPanelOverlayService : Service() {
                     ) {
                         ControlPanelOverlay(
                             tiles = emptyList(),
-                            torchOn = liveState.torchOn,
+                            torchOn = liveState.torchOn == true,
                             media = media,
                             notifications = notifications,
-                            batteryInfo = liveState.batteryPct to liveState.isCharging,
+                            batteryInfo = (liveState.batteryPct ?: -1) to (liveState.isCharging == true),
                             settings = settings,
                             initialTab = initialTab,
                             privacyState = privacy,
                             liveState = liveState,
                             isSystemOverlay = true,
                             onShowMessage = { Log.d(TAG, it) },
+                            onRefreshState = { liveMonitor.refreshAll() },
                             onToggleTorch = {
-                                SystemControlHelper.setTorch(applicationContext, !liveState.torchOn)
+                                val next = !(liveState.torchOn == true)
+                                if (SystemControlHelper.setTorch(applicationContext, next)) {
+                                    liveMonitor.setTorchStateFromToggle(next)
+                                }
                             },
                             onToggleTheme = {
                                 val next = if (settings.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK

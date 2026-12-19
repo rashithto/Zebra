@@ -98,6 +98,21 @@ object PermissionHelper {
     fun hasOverlayPermission(context: Context): Boolean =
         runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
+    fun hasWriteSecureSettings(context: Context): Boolean = runCatching {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    fun hasReadPhoneState(context: Context): Boolean = runCatching {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    fun hasWifiState(context: Context): Boolean = runCatching {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_WIFI_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
     fun checkAll(context: Context): List<PermissionStatus> = listOf(
         PermissionStatus(PermissionKind.DEFAULT_HOME, isDefaultHome(context)),
         PermissionStatus(PermissionKind.NOTIFICATION_ACCESS, hasNotificationAccess(context)),

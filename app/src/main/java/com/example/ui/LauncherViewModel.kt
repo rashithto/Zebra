@@ -452,8 +452,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 viewModelScope.launch(Dispatchers.IO) {
                     monitor.state.collect { st ->
                         _liveSystemState.value = st
-                        _batteryInfo.value = st.batteryPct to st.isCharging
-                        _torchOn.value = st.torchOn
+                        _batteryInfo.value = (st.batteryPct ?: 0) to (st.isCharging == true)
+                        _torchOn.value = st.torchOn == true
                     }
                 }
                 monitor.refreshAll()
@@ -532,7 +532,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshBatteryOnly() {
-        liveSystemMonitor.refreshAll()
+        refreshSystemState()
+    }
+
+    fun refreshSystemState() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { liveSystemMonitor.refreshAll() }
+        }
     }
 
     private suspend fun applyIconPackIfSelected(apps: List<AppInfo>, packPkg: String?): List<AppInfo> {
@@ -682,27 +688,40 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         out.add("SERVICE: AWAY TIME" to "TRACKER (DATASTORE)")
         out.add("LOADED APPS" to "${_allApps.value.size} (${_allApps.value.count { it.isWorkProfile }} work)")
         out.add("ICON SUMMARY" to appLoader.lastLoadSummary.ifBlank { "Pending" })
-        out.add("BATTERY (LIVE)" to "${st.batteryPct}% · ${if (st.isCharging) "CHARGING" else "DISCHARGING"}")
+        out.add("BATTERY (LIVE)" to "${st.batteryPct?.let { "$it%" } ?: "UNKNOWN"} · ${when (st.isCharging) { true -> "CHARGING"; false -> "DISCHARGING"; null -> "UNKNOWN" }}")
         out.add("BLUETOOTH" to when {
-            !st.btPermissionGranted -> "HIDDEN (no BLUETOOTH_CONNECT)"
-            !st.bluetoothEnabled -> "OFF"
-            st.bluetoothConnected -> "ON · CONNECTED"
-            else -> "ON · IDLE"
+            !st.btPermissionGranted -> "HIDDEN · PERM: MISSING (BLUETOOTH_CONNECT)"
+            st.bluetoothEnabled == null -> "UNKNOWN · PERM: GRANTED"
+            st.bluetoothEnabled == false -> "OFF · PERM: GRANTED"
+            st.bluetoothConnected == true -> "ON · CONNECTED (${st.bluetoothDeviceName ?: "device"}) · PERM: GRANTED"
+            else -> "ON · IDLE · PERM: GRANTED"
         })
-        out.add("WI-FI" to if (st.wifiConnected) "CONNECTED · LVL ${st.wifiSignalLevel}/4" else "DISCONNECTED")
+        out.add("WI-FI" to when {
+            st.wifiConnected -> "CONNECTED · LVL ${st.wifiSignalLevel ?: "?"}/4${st.wifiSsid?.let { " · $it" } ?: ""} · LOC PERM: ${if (st.hasLocationPermission) "GRANTED" else "MISSING"}"
+            st.wifiEnabled == true -> "ON (NOT CONNECTED) · LOC PERM: ${if (st.hasLocationPermission) "GRANTED" else "MISSING"}"
+            st.wifiEnabled == false -> "OFF"
+            else -> "UNKNOWN"
+        })
         out.add("MOBILE / SIM" to when {
-            !st.hasSim -> "NO SIM"
-            st.mobileConnected -> "${st.carrierName ?: "SIM READY"} · ACTIVE"
-            else -> "${st.carrierName ?: "SIM READY"} · IDLE"
+            !st.hasSim -> "NO SIM · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
+            st.mobileServiceState == "SOS" -> "SOS · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
+            st.mobileServiceState == "NO SERVICE" -> "NO SERVICE · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
+            st.mobileConnected -> "${st.mobileNetworkType ?: "DATA"} · LVL ${st.mobileSignalLevel ?: "?"}/4 · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
+            else -> "OFF/IDLE · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
         })
-        out.add("AIRPLANE MODE" to if (st.airplaneModeOn) "ON" else "OFF")
-        out.add("DND" to if (st.dndEnabled) "ACTIVE" else "OFF")
-        out.add("ROTATION LOCK" to if (st.rotationLocked) "LOCKED" else "AUTO-ROTATE")
-        out.add("BATTERY SAVER" to if (st.batterySaverOn) "ON" else "OFF")
-        out.add("TORCH" to if (st.torchOn) "ON" else "OFF")
-        out.add("RINGER" to st.ringerLabel.uppercase())
-        out.add("BRIGHTNESS" to "${(st.brightnessFraction * 100).toInt()}%")
-        out.add("VOLUME" to "${(st.volumeFraction * 100).toInt()}%")
+        out.add("AIRPLANE MODE" to when (st.airplaneModeOn) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
+        out.add("DND" to "${when (st.dndEnabled) { true -> "ACTIVE"; false -> "OFF"; null -> "UNKNOWN" }} · POLICY: ${if (st.hasDndPolicy) "GRANTED" else "MISSING"}")
+        out.add("LOCATION" to "${when (st.locationEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }} · PERM: ${if (st.hasLocationPermission) "GRANTED" else "MISSING"}")
+        out.add("HOTSPOT" to when (st.hotspotEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
+        out.add("VPN" to when (st.vpnActive) { true -> "ACTIVE"; false -> "OFF"; null -> "UNKNOWN" })
+        out.add("NEXT ALARM" to (st.nextAlarmText ?: "NONE"))
+        out.add("ROTATION LOCK" to "${when (st.rotationLocked) { true -> "LOCKED"; false -> "AUTO-ROTATE"; null -> "UNKNOWN" }} · WRITE_SETTINGS: ${if (st.hasWriteSettings) "GRANTED" else "MISSING"}")
+        out.add("BATTERY SAVER" to when (st.batterySaverOn) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
+        out.add("TORCH" to when (st.torchOn) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
+        out.add("RINGER" to (st.ringerLabel?.uppercase() ?: "UNKNOWN"))
+        out.add("BRIGHTNESS" to (st.brightnessFraction?.let { "${(it * 100).toInt()}%" } ?: "UNKNOWN"))
+        out.add("VOLUME" to (st.volumeFraction?.let { "${(it * 100).toInt()}%" } ?: "UNKNOWN"))
+        out.add("WRITE_SECURE_SETTINGS" to if (st.hasWriteSecureSettings) "GRANTED (DIRECT TOGGLES)" else "MISSING (PANEL MODE)")
         perms.forEach { p ->
             out.add("PERM: ${p.kind.title.uppercase()}" to if (p.granted) "GRANTED" else "MISSING")
         }
@@ -1196,10 +1215,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleTorch() {
-        val next = !liveSystemMonitor.state.value.torchOn
+        val next = !(liveSystemMonitor.state.value.torchOn == true)
         val ok = SystemControlHelper.setTorch(context, next)
-        if (ok) _torchOn.value = next
-        else Log.d("LaunchControl", "Flashlight unavailable")
+        if (ok) {
+            _torchOn.value = next
+            liveSystemMonitor.setTorchStateFromToggle(next)
+        } else {
+            Log.d("LaunchControl", "Flashlight unavailable")
+        }
     }
 
     fun addTodo(text: String) {

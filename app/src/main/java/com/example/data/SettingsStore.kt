@@ -167,6 +167,7 @@ class SettingsStore(private val context: Context) {
             put("panelTileCornerDp", s.panelTileCornerDp)
             put("panelTileSpacingDp", s.panelTileSpacingDp)
             put("panelLayoutJson", s.panelLayoutJson)
+            put("directTogglesEnabled", s.directTogglesEnabled)
             put("overlayPanelEnabled", s.overlayPanelEnabled)
             put("overlayEdgeStripEnabled", s.overlayEdgeStripEnabled)
             put("overlayEdgeStripWidth", s.overlayEdgeStripWidth.name)
@@ -293,6 +294,7 @@ class SettingsStore(private val context: Context) {
                     panelTileCornerDp = o.optInt("panelTileCornerDp", 24).coerceIn(8, 38),
                     panelTileSpacingDp = o.optInt("panelTileSpacingDp", 12).coerceIn(4, 20),
                     panelLayoutJson = o.optString("panelLayoutJson", ""),
+                    directTogglesEnabled = o.optBoolean("directTogglesEnabled", false),
                     overlayPanelEnabled = o.optBoolean("overlayPanelEnabled", false),
                     overlayEdgeStripEnabled = o.optBoolean("overlayEdgeStripEnabled", true),
                     overlayEdgeStripWidth = enumOr(o.optString("overlayEdgeStripWidth"), EdgeStripWidth.FULL),

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -444,7 +445,54 @@ fun SettingsScreen(
             }
 
             SectionHeader("CONTROL PANEL")
+            var hasBluetoothPerm by remember { mutableStateOf(PermissionHelper.hasBluetooth(context)) }
+            val btPermLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) {
+                hasBluetoothPerm = PermissionHelper.hasBluetooth(context)
+            }
+            if (!hasBluetoothPerm) {
+                FlatCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth().testTag("bt_permission_card")) {
+                    Row(
+                        modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("BLUETOOTH PERMISSION MISSING", style = MaterialTheme.typography.labelLarge, color = palette.onSurface)
+                            Text(
+                                "Bluetooth status icon is hidden until Nearby devices permission is granted.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted
+                            )
+                        }
+                        MonoPillChip(
+                            label = "Allow",
+                            selected = true,
+                            useAccent = true,
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    runCatching {
+                                        btPermLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.BLUETOOTH_CONNECT,
+                                                Manifest.permission.BLUETOOTH_SCAN
+                                            )
+                                        )
+                                    }.onFailure {
+                                        PermissionHelper.openPermissionSettings(context, PermissionKind.BLUETOOTH)
+                                    }
+                                } else {
+                                    PermissionHelper.openPermissionSettings(context, PermissionKind.BLUETOOTH)
+                                }
+                            },
+                            modifier = Modifier.testTag("bt_permission_allow_button")
+                        )
+                    }
+                }
+            }
             FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                var directToggleStatus by remember { mutableStateOf<String?>(null) }
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingSwitchRow(
                         title = "Split Notifications & Control Panel",
@@ -464,6 +512,70 @@ fun SettingsScreen(
                         checked = settings.panelShowMediaCard,
                         onCheckedChange = { onUpdateSettings { s -> s.copy(panelShowMediaCard = it) } }
                     )
+                    SettingSwitchRow(
+                        title = "Direct toggles (advanced)",
+                        subtitle = "Try direct Wi-Fi, Bluetooth, mobile data & airplane toggles when WRITE_SECURE_SETTINGS is granted. Falls back to system panels otherwise.",
+                        checked = settings.directTogglesEnabled,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(directTogglesEnabled = it) } }
+                    )
+                    if (settings.directTogglesEnabled) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.elevated)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("ONE-TAP TOGGLE SETUP", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                            Text(
+                                "1. Enable Wireless Debugging or connect via USB/Shizuku.\n" +
+                                    "2. Grant permission:\n" +
+                                    "adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS\n" +
+                                    "3. On Android 10+/13+, Wi-Fi & Bluetooth direct toggling remain restricted by the OS; Launch safely falls back to the system panel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = GeistMonoFontFamily,
+                                color = palette.muted
+                            )
+                            directToggleStatus?.let { status ->
+                                Text(
+                                    status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = GeistMonoFontFamily,
+                                    color = palette.onSurface
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                MonoPillChip(
+                                    label = "Check status",
+                                    selected = true,
+                                    useAccent = true,
+                                    onClick = {
+                                        val wss = PermissionHelper.hasWriteSecureSettings(context)
+                                        val a11y = LaunchAccessibilityService.isAvailable()
+                                        directToggleStatus = buildString {
+                                            append("WRITE_SECURE_SETTINGS: ")
+                                            append(if (wss) "GRANTED" else "MISSING (panel fallback)")
+                                            append("\nAccessibility: ")
+                                            append(if (a11y) "ON (QS fallback only where reliable)" else "OFF")
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("check_direct_toggle_status")
+                                )
+                                MonoPillChip(
+                                    label = "Copy ADB",
+                                    selected = false,
+                                    onClick = {
+                                        val cmd = "adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("ADB command", cmd))
+                                        directToggleStatus = "Copied ADB command."
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
                     Text("TILE CORNER ROUNDNESS · ${settings.panelTileCornerDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
                     Slider(
                         value = settings.panelTileCornerDp.toFloat(),
@@ -479,7 +591,7 @@ fun SettingsScreen(
                         colors = SliderDefaults.colors(thumbColor = palette.onSurface, activeTrackColor = palette.onSurface)
                     )
                     Text(
-                        "Tip: Swiping from the very top status bar always opens HyperOS Control Center. Swipe down anywhere below the status bar (or tap the top pill handle) to open Launch's Control Panel.",
+                        "Tip: Swiping from the very top status bar always opens HyperOS Control Center. Swipe down anywhere below the status bar (or tap the top pill handle) to open Launch's Control Panel. Long-press any tile to open its full system settings.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.muted
                     )
