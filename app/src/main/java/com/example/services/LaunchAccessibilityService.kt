@@ -35,15 +35,18 @@ class LaunchAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally empty — Launch never reads window content or user input.
+        val type = event?.eventType ?: return
+        if (!AccessibilityToggleController.isRunning()) return
+        AccessibilityToggleController.onAccessibilityEvent(type)
     }
 
     override fun onInterrupt() {
-        // No-op
+        AccessibilityToggleController.cancelActive("Cancelled: accessibility interrupted")
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        AccessibilityToggleController.cancelActive("Cancelled: accessibility disconnected")
         runCatching { navGestureController?.stop() }
         navGestureController = null
         if (instance === this) {
@@ -61,6 +64,8 @@ class LaunchAccessibilityService : AccessibilityService() {
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
         fun isAvailable(): Boolean = instance != null
+
+        internal fun getInstance(): LaunchAccessibilityService? = instance
 
         fun getOverlayContext(): Context? = instance
 

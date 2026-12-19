@@ -68,6 +68,7 @@ import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Remove
@@ -96,6 +97,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +117,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.Manifest
+import android.media.AudioManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -135,6 +138,8 @@ import com.example.services.LaunchNotificationListenerService
 import com.example.services.LiveSystemState
 import com.example.services.PermissionHelper
 import com.example.services.PrivacyState
+import com.example.services.AccessibilityToggleController
+import com.example.services.DirectToggleAccessStatus
 import com.example.services.SystemControlHelper
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -158,7 +163,10 @@ import com.example.ui.theme.GeistFontFamily
 import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LaunchTokens
 import com.example.ui.theme.SpaceMonoFontFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -180,15 +188,16 @@ private data class PlacedPanelItem(
 
 private fun defaultPanelItems(): List<PanelItem> = listOf(
     PanelItem(ControlTileType.WIFI, PanelTileSize.WIDE),
+    PanelItem(ControlTileType.MOBILE_DATA, PanelTileSize.WIDE),
     PanelItem(ControlTileType.BLUETOOTH, PanelTileSize.WIDE),
+    PanelItem(ControlTileType.HOTSPOT, PanelTileSize.SMALL),
+    PanelItem(ControlTileType.AIRPLANE, PanelTileSize.SMALL),
     PanelItem(ControlTileType.BRIGHTNESS, PanelTileSize.TALL),
     PanelItem(ControlTileType.VOLUME, PanelTileSize.TALL),
     PanelItem(ControlTileType.TORCH, PanelTileSize.LARGE),
     PanelItem(ControlTileType.DND, PanelTileSize.SMALL),
     PanelItem(ControlTileType.ROTATION, PanelTileSize.SMALL),
     PanelItem(ControlTileType.BATTERY_SAVER, PanelTileSize.SMALL),
-    PanelItem(ControlTileType.AIRPLANE, PanelTileSize.SMALL),
-    PanelItem(ControlTileType.MOBILE_DATA, PanelTileSize.WIDE),
     PanelItem(ControlTileType.MEDIA, PanelTileSize.WIDE)
 )
 
@@ -287,6 +296,7 @@ fun ControlPanelOverlay(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var editing by remember { mutableStateOf(false) }
@@ -356,6 +366,7 @@ fun ControlPanelOverlay(
         ControlTileType.WIFI -> "wifi"
         ControlTileType.BLUETOOTH -> "bluetooth"
         ControlTileType.MOBILE_DATA -> "data"
+        ControlTileType.HOTSPOT -> "hotspot"
         ControlTileType.AIRPLANE -> "airplane"
         ControlTileType.DND -> "dnd"
         ControlTileType.ROTATION -> "rotation"
@@ -369,7 +380,31 @@ fun ControlPanelOverlay(
         else -> null
     }
 
+    val isDirectToggleBusy by AccessibilityToggleController.isRunningState.collectAsState()
+
+    fun runDirectOrOpen(target: String) {
+        if (isDirectToggleBusy || AccessibilityToggleController.isRunning()) return
+        val canUseA11y = settings.directTogglesEnabled &&
+            AccessibilityToggleController.isTargetSupported(target) &&
+            AccessibilityToggleController.getAccessStatus(context) == DirectToggleAccessStatus.READY
+        if (canUseA11y) {
+            val isDarkSurface = palette.background.red < 0.5f
+            scope.launch {
+                val res = SystemControlHelper.tryDirectToggle(context, target, darkTheme = isDarkSurface)
+                onRefreshState()
+                if (!res.succeeded && res.reason != "Busy" && !res.reason.startsWith("Cancelled")) {
+                    SystemControlHelper.openSystemPanel(context, target)
+                    if (isSystemOverlay) onClose()
+                }
+            }
+        } else {
+            SystemControlHelper.openSystemPanel(context, target)
+            if (isSystemOverlay) onClose()
+        }
+    }
+
     fun handleTileTap(type: ControlTileType) {
+        if (isDirectToggleBusy || AccessibilityToggleController.isRunning()) return
         tickHaptic()
         when (type) {
             ControlTileType.TORCH -> onToggleTorch()
@@ -392,42 +427,12 @@ fun ControlPanelOverlay(
                 if (isSystemOverlay && !hasPerm) onClose()
             }
             ControlTileType.DARK_MODE -> onToggleTheme()
-            ControlTileType.WIFI -> {
-                if (settings.directTogglesEnabled && SystemControlHelper.tryDirectToggle(context, "wifi", liveState)) {
-                    onRefreshState()
-                } else {
-                    SystemControlHelper.openSystemPanel(context, "wifi")
-                    if (isSystemOverlay) onClose()
-                }
-            }
-            ControlTileType.BLUETOOTH -> {
-                if (settings.directTogglesEnabled && SystemControlHelper.tryDirectToggle(context, "bluetooth", liveState)) {
-                    onRefreshState()
-                } else {
-                    SystemControlHelper.openSystemPanel(context, "bluetooth")
-                    if (isSystemOverlay) onClose()
-                }
-            }
-            ControlTileType.AIRPLANE -> {
-                if (settings.directTogglesEnabled && SystemControlHelper.tryDirectToggle(context, "airplane", liveState)) {
-                    onRefreshState()
-                } else {
-                    SystemControlHelper.openSystemPanel(context, "airplane")
-                    if (isSystemOverlay) onClose()
-                }
-            }
-            ControlTileType.MOBILE_DATA -> {
-                if (settings.directTogglesEnabled && SystemControlHelper.tryDirectToggle(context, "data", liveState)) {
-                    onRefreshState()
-                } else {
-                    SystemControlHelper.openSystemPanel(context, "data")
-                    if (isSystemOverlay) onClose()
-                }
-            }
-            ControlTileType.LOCATION -> {
-                SystemControlHelper.openSystemPanel(context, "location")
-                if (isSystemOverlay) onClose()
-            }
+            ControlTileType.WIFI -> runDirectOrOpen("wifi")
+            ControlTileType.BLUETOOTH -> runDirectOrOpen("bluetooth")
+            ControlTileType.AIRPLANE -> runDirectOrOpen("airplane")
+            ControlTileType.MOBILE_DATA -> runDirectOrOpen("data")
+            ControlTileType.HOTSPOT -> runDirectOrOpen("hotspot")
+            ControlTileType.LOCATION -> runDirectOrOpen("location")
             ControlTileType.BATTERY_SAVER -> {
                 SystemControlHelper.openSystemPanel(context, "battery_saver")
                 if (isSystemOverlay) onClose()
@@ -440,10 +445,11 @@ fun ControlPanelOverlay(
     }
 
     fun isTileActive(type: ControlTileType): Boolean = when (type) {
-        ControlTileType.WIFI -> liveState.wifiConnected
+        ControlTileType.WIFI -> liveState.wifiEnabled == true
         ControlTileType.BLUETOOTH -> liveState.btPermissionGranted && liveState.bluetoothEnabled == true
         ControlTileType.AIRPLANE -> liveState.airplaneModeOn == true
-        ControlTileType.MOBILE_DATA -> liveState.hasSim && liveState.mobileConnected && liveState.airplaneModeOn != true
+        ControlTileType.MOBILE_DATA -> liveState.hasSim && liveState.mobileDataEnabled == true && liveState.airplaneModeOn != true
+        ControlTileType.HOTSPOT -> liveState.hotspotEnabled == true
         ControlTileType.BATTERY_SAVER -> liveState.batterySaverOn == true
         ControlTileType.TORCH -> liveState.torchOn == true
         ControlTileType.DND -> liveState.dndEnabled == true
@@ -457,66 +463,71 @@ fun ControlPanelOverlay(
 
     fun tileSubtitle(type: ControlTileType): String = when (type) {
         ControlTileType.TORCH -> when (liveState.torchOn) {
-            true -> "ON"
-            false -> "OFF"
+            true -> "On"
+            false -> "Off"
             null -> "—"
         }
         ControlTileType.DND -> when (liveState.dndEnabled) {
-            true -> "ACTIVE"
-            false -> "OFF"
+            true -> "On"
+            false -> "Off"
             null -> "—"
         }
         ControlTileType.ROTATION -> when (liveState.rotationLocked) {
-            true -> "LOCKED"
-            false -> "AUTO"
+            true -> "Locked"
+            false -> "Auto"
             null -> "—"
         }
-        ControlTileType.SOUND -> liveState.ringerLabel?.uppercase() ?: "—"
-        ControlTileType.DARK_MODE -> if (settings.themeMode == ThemeMode.DARK) "DARK" else "LIGHT"
+        ControlTileType.SOUND -> liveState.ringerLabel ?: "—"
+        ControlTileType.DARK_MODE -> if (settings.themeMode == ThemeMode.DARK) "Dark" else "Light"
         ControlTileType.BRIGHTNESS -> brightness?.let { "${(it * 100).roundToInt()}%" } ?: "—"
         ControlTileType.VOLUME -> volume?.let { "${(it * 100).roundToInt()}%" } ?: "—"
         ControlTileType.MEDIA -> media.artist
         ControlTileType.WIFI -> when {
             liveState.wifiConnected && !liveState.wifiSsid.isNullOrBlank() -> liveState.wifiSsid
-            liveState.wifiConnected -> "ON · Tap to open"
-            liveState.wifiEnabled == true -> "Not connected"
-            liveState.wifiEnabled == false -> "Off · Tap to open"
+            liveState.wifiConnected -> "On"
+            liveState.wifiEnabled == true -> "On"
+            liveState.wifiEnabled == false -> "Off"
             else -> "—"
         }
         ControlTileType.BLUETOOTH -> when {
-            !liveState.btPermissionGranted -> "Tap to open"
-            liveState.bluetoothConnected == true -> liveState.bluetoothDeviceName ?: "Connected · Open"
-            liveState.bluetoothEnabled == true -> "ON · Tap to open"
-            liveState.bluetoothEnabled == false -> "Off · Tap to open"
+            !liveState.btPermissionGranted -> "Permission needed"
+            liveState.bluetoothConnected == true -> liveState.bluetoothDeviceName ?: "Connected"
+            liveState.bluetoothEnabled == true -> "On"
+            liveState.bluetoothEnabled == false -> "Off"
             else -> "—"
         }
         ControlTileType.MOBILE_DATA -> when {
-            liveState.airplaneModeOn == true -> "Airplane · Open"
             !liveState.hasSim -> "No SIM"
-            liveState.mobileServiceState == "SOS" -> "SOS · Tap to open"
+            liveState.airplaneModeOn == true -> "Airplane"
+            liveState.mobileDataEnabled == false -> "Off"
+            liveState.mobileServiceState == "SOS" -> "SOS"
             liveState.mobileServiceState == "NO SERVICE" -> "No service"
-            liveState.mobileConnected -> {
-                val info = listOfNotNull(liveState.mobileNetworkType, liveState.carrierName)
+            liveState.mobileDataEnabled == true -> {
+                listOfNotNull(liveState.carrierName, liveState.mobileNetworkType)
                     .filter { it.isNotBlank() }
                     .joinToString(" · ")
-                if (info.isNotBlank()) info else "ON · Tap to open"
+                    .ifBlank { "On" }
             }
-            liveState.mobileDataEnabled == false -> "Off · Tap to open"
-            else -> "Tap to open"
+            else -> "—"
+        }
+        ControlTileType.HOTSPOT -> when (liveState.hotspotEnabled) {
+            true -> "On"
+            false -> "Off"
+            null -> "—"
         }
         ControlTileType.AIRPLANE -> when (liveState.airplaneModeOn) {
-            true -> "ON · Tap to open"
-            false -> "Off · Tap to open"
+            true -> "On"
+            false -> "Off"
             null -> "—"
         }
         ControlTileType.LOCATION -> when (liveState.locationEnabled) {
-            true -> "ON · Tap to open"
-            false -> "Off · Tap to open"
+            true -> "On"
+            false -> "Off"
             null -> "—"
         }
         ControlTileType.BATTERY_SAVER -> when (liveState.batterySaverOn) {
-            true -> "ON · Tap to open"
-            false -> "Off · Tap to open"
+            true -> "On"
+            false -> "Off"
             null -> "—"
         }
         ControlTileType.AOD -> "Clock"
@@ -574,54 +585,57 @@ fun ControlPanelOverlay(
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(dateStr, style = MaterialTheme.typography.labelMedium, color = palette.muted)
-                            Text("·", color = palette.muted)
-                            val pct = liveState.batteryPct
-                            val charging = liveState.isCharging == true
-                            val low = pct != null && pct <= 20
-                            Icon(
-                                if (charging) Icons.Outlined.Bolt else Icons.Outlined.BatteryStd,
-                                contentDescription = if (charging) "Charging" else "Battery",
-                                tint = when {
-                                    charging || low -> palette.accent
-                                    pct == null -> palette.muted.copy(alpha = 0.5f)
-                                    else -> palette.onSurface
-                                },
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (pct != null) "$pct%" else "—%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = when {
-                                    low -> palette.accent
-                                    pct == null -> palette.muted.copy(alpha = 0.5f)
-                                    else -> palette.onSurface
+                            if (settings.statusShowBattery) {
+                                Text("·", color = palette.muted)
+                                val pct = liveState.batteryPct
+                                val charging = liveState.isCharging == true
+                                val low = pct != null && pct <= 20
+                                if (pct != null) {
+                                    Icon(
+                                        if (charging) Icons.Outlined.Bolt else Icons.Outlined.BatteryStd,
+                                        contentDescription = if (charging) "Charging" else "Battery",
+                                        tint = if (charging || low) palette.accent else palette.onSurface,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (low) palette.accent else palette.onSurface
+                                    )
+                                } else {
+                                    Text("—", style = MaterialTheme.typography.labelMedium, color = palette.muted.copy(alpha = 0.5f))
                                 }
-                            )
-                            if (liveState.nextAlarmText != null) {
+                            }
+                            if (settings.statusShowAlarm && liveState.nextAlarmText != null) {
                                 Icon(Icons.Outlined.Alarm, contentDescription = "Next alarm ${liveState.nextAlarmText}", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.vpnActive == true) {
+                            if (settings.statusShowRinger && liveState.ringerMode == AudioManager.RINGER_MODE_SILENT) {
+                                Icon(Icons.Outlined.NotificationsOff, contentDescription = "Silent mode", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
+                            } else if (settings.statusShowRinger && liveState.ringerMode == AudioManager.RINGER_MODE_VIBRATE) {
+                                Icon(Icons.Outlined.Vibration, contentDescription = "Vibrate mode", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
+                            }
+                            if (settings.statusShowVpn && liveState.vpnActive == true) {
                                 Icon(Icons.Outlined.VpnKey, contentDescription = "VPN active", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.hotspotEnabled == true) {
+                            if (settings.statusShowHotspot && liveState.hotspotEnabled == true) {
                                 Icon(Icons.Outlined.WifiTethering, contentDescription = "Hotspot on", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.locationEnabled == true) {
+                            if (settings.statusShowLocation && liveState.locationEnabled == true) {
                                 Icon(Icons.Outlined.LocationOn, contentDescription = "Location on", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.rotationLocked == true) {
+                            if (settings.statusShowRotationLock && liveState.rotationLocked == true) {
                                 Icon(Icons.Outlined.ScreenLockRotation, contentDescription = "Rotation locked", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.dndEnabled == true) {
+                            if (settings.statusShowDnd && liveState.dndEnabled == true) {
                                 Icon(Icons.Outlined.DoNotDisturbOn, contentDescription = "DND on", tint = palette.accent, modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.batterySaverOn == true) {
+                            if (settings.statusShowBatterySaver && liveState.batterySaverOn == true) {
                                 Icon(Icons.Outlined.BatterySaver, contentDescription = "Battery saver on", tint = palette.accent, modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.airplaneModeOn == true) {
+                            if (settings.statusShowAirplane && liveState.airplaneModeOn == true) {
                                 Icon(Icons.Outlined.AirplanemodeActive, contentDescription = "Airplane mode on", tint = palette.onSurface.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.btPermissionGranted && liveState.bluetoothEnabled == true) {
+                            if (settings.statusShowBluetooth && liveState.btPermissionGranted && liveState.bluetoothEnabled == true) {
                                 val btConn = liveState.bluetoothConnected == true
                                 Icon(
                                     if (btConn) Icons.Outlined.BluetoothConnected else Icons.Outlined.Bluetooth,
@@ -630,18 +644,18 @@ fun ControlPanelOverlay(
                                     modifier = Modifier.size(12.dp)
                                 )
                             }
-                            if (liveState.wifiConnected) {
+                            if (settings.statusShowWifi && liveState.wifiConnected) {
                                 val wifiAlpha = when (liveState.wifiSignalLevel) {
                                     4 -> 1f; 3 -> 0.86f; 2 -> 0.7f; 1 -> 0.52f; 0 -> 0.36f; else -> 0.75f
                                 }
                                 Icon(Icons.Outlined.Wifi, contentDescription = "Wi-Fi", tint = palette.onSurface.copy(alpha = wifiAlpha), modifier = Modifier.size(12.dp))
                             }
-                            if (liveState.hasSim && liveState.mobileConnected && liveState.airplaneModeOn != true) {
+                            if (settings.statusShowMobile && liveState.hasSim && liveState.mobileConnected && liveState.airplaneModeOn != true) {
                                 liveState.mobileNetworkType?.takeIf { it.isNotBlank() }?.let { net ->
                                     Text(net, fontFamily = GeistMonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = palette.onSurface)
                                 }
                                 Icon(Icons.Outlined.SignalCellularAlt, contentDescription = "Mobile data", tint = palette.onSurface.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
-                            } else if (liveState.mobileServiceState == "SOS" || liveState.mobileServiceState == "NO SERVICE") {
+                            } else if (settings.statusShowMobile && (liveState.mobileServiceState == "SOS" || liveState.mobileServiceState == "NO SERVICE")) {
                                 Text(liveState.mobileServiceState, fontFamily = GeistMonoFontFamily, fontSize = 9.sp, color = if (liveState.mobileServiceState == "SOS") palette.accent else palette.muted)
                             }
                             if (privacyState.anyActive) {
@@ -1907,7 +1921,8 @@ private fun tileIcon(
     ControlTileType.ROTATION -> if (liveState.rotationLocked == true) Icons.Outlined.ScreenLockRotation else Icons.Outlined.ScreenRotation
     ControlTileType.BATTERY_SAVER -> Icons.Outlined.BatterySaver
     ControlTileType.AIRPLANE -> Icons.Outlined.AirplanemodeActive
-    ControlTileType.MOBILE_DATA -> Icons.Outlined.DataUsage
+    ControlTileType.MOBILE_DATA -> Icons.Outlined.SignalCellularAlt
+    ControlTileType.HOTSPOT -> Icons.Outlined.WifiTethering
     ControlTileType.SOUND -> if (active) Icons.Outlined.Vibration else Icons.AutoMirrored.Outlined.VolumeUp
     ControlTileType.LOCATION -> Icons.Outlined.LocationOn
     ControlTileType.DARK_MODE -> Icons.Outlined.Contrast

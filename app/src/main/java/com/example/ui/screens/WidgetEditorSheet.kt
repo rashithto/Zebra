@@ -97,7 +97,11 @@ fun WidgetEditorSheet(
     onResetDefault: () -> Unit,
     onSavePreset: (String, WidgetStyleConfig) -> Unit,
     onApplyPresetToAll: (WidgetPreset) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    stackTypesCsv: String = "",
+    onUpdateStackTypes: (String) -> Unit = {},
+    onToggleStackAutoRotate: (Boolean) -> Unit = {},
+    onToggleStackVertical: (Boolean) -> Unit = {}
 ) {
     val palette = LaunchTokens.palette
     var cfg by remember(widget.id, initialConfig) { mutableStateOf(initialConfig) }
@@ -675,6 +679,64 @@ fun WidgetEditorSheet(
                                         selected = false,
                                         onClick = { onApplyPresetToAll(preset) }
                                     )
+                                }
+                            }
+                        }
+
+                        if (widget.isBuiltIn) {
+                            val currentStack = remember(stackTypesCsv, widget.builtInType) {
+                                stackTypesCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() && it != widget.builtInType }.distinct().take(4)
+                            }
+                            val addableTypes = remember(currentStack, widget.builtInType) {
+                                BuiltInWidgetType.entries.filter { it.name != widget.builtInType && it.name !in currentStack }
+                            }
+                            SectionHeader("Widget Stack (${currentStack.size + 1}/5)")
+                            if (currentStack.isNotEmpty()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    currentStack.forEach { typeName ->
+                                        val label = runCatching { BuiltInWidgetType.valueOf(typeName).label }.getOrDefault(typeName)
+                                        MonoPillChip(
+                                            label = "✕ $label",
+                                            selected = true,
+                                            onClick = {
+                                                val next = currentStack.filterNot { it == typeName }
+                                                onUpdateStackTypes(next.joinToString(","))
+                                            }
+                                        )
+                                    }
+                                }
+                                ToggleRow(
+                                    label = "Auto-rotate stack (every 6s)",
+                                    checked = settings.stackAutoRotateEnabled,
+                                    onCheckedChange = onToggleStackAutoRotate
+                                )
+                                ToggleRow(
+                                    label = "Vertical swipe inside stack",
+                                    checked = settings.stackVerticalSwipeEnabled,
+                                    onCheckedChange = onToggleStackVertical
+                                )
+                            } else {
+                                Text("Add up to 4 more widgets to swipe between in this slot.", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            }
+                            if (currentStack.size < 4) {
+                                Text("ADD TO STACK", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    addableTypes.forEach { type ->
+                                        MonoPillChip(
+                                            label = "+ ${type.label}",
+                                            selected = false,
+                                            onClick = {
+                                                val next = (currentStack + type.name).distinct().take(4)
+                                                onUpdateStackTypes(next.joinToString(","))
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

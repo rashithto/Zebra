@@ -142,9 +142,15 @@ fun LaunchTheme(
     iconTintColorHex: Long = 0xFFF1F1EC,
     iconTintStrength: Float = 0.72f,
     iconStyleMode: IconStyleMode = IconStyleMode.TINTED,
+    customSurfaceHex: Long? = null,
+    customTextHex: Long? = null,
+    materialYouEnabled: Boolean = false,
+    customFontFamily: FontFamily? = null,
+    customFontWeight: Int = 400,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val basePalette = when (surfaceStyle) {
         SurfaceStyle.PURE_BLACK -> PureBlackLaunchPalette
         SurfaceStyle.DARK_GRAY -> DarkLaunchPalette
@@ -158,8 +164,20 @@ fun LaunchTheme(
             if (useDark) DarkLaunchPalette else LightLaunchPalette
         }
     }
-    val accent = Color(accentColorHex)
+    val dynScheme = if (materialYouEnabled && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        runCatching {
+            if (basePalette.isDark) androidx.compose.material3.dynamicDarkColorScheme(context)
+            else androidx.compose.material3.dynamicLightColorScheme(context)
+        }.getOrNull()
+    } else null
+    val resolvedSurface = customSurfaceHex?.let { Color(it) } ?: dynScheme?.background ?: basePalette.surface
+    val resolvedBackground = customSurfaceHex?.let { Color(it) } ?: dynScheme?.background ?: basePalette.background
+    val resolvedOnSurface = customTextHex?.let { Color(it) } ?: dynScheme?.onBackground ?: basePalette.onSurface
+    val accent = if (dynScheme != null && accentColorHex == 0xFFD71921L) dynScheme.primary else Color(accentColorHex)
     val palette = basePalette.copy(
+        background = resolvedBackground,
+        surface = resolvedSurface,
+        onSurface = resolvedOnSurface,
         accent = accent,
         cornerRadius = cornerRadiusDp.coerceIn(4, 40).dp,
         smallCardRadius = cornerRadiusDp.coerceIn(16, 32).dp,
@@ -180,7 +198,15 @@ fun LaunchTheme(
         iconStyleMode = iconStyleMode
     )
 
-    val colorScheme = if (palette.isDark) {
+    val colorScheme = if (dynScheme != null) {
+        dynScheme.copy(
+            background = palette.background,
+            surface = palette.surface,
+            onBackground = palette.onSurface,
+            onSurface = palette.onSurface,
+            tertiary = accent
+        )
+    } else if (palette.isDark) {
         darkColorScheme(
             primary = palette.onSurface,
             onPrimary = palette.background,
@@ -222,6 +248,37 @@ fun LaunchTheme(
         )
     }
 
+    val typography = androidx.compose.runtime.remember(customFontFamily, customFontWeight, fontScale) {
+        val base = LaunchTypography
+        if (customFontFamily == null && customFontWeight == 400 && fontScale == 1.0f) {
+            base
+        } else {
+            val w = androidx.compose.ui.text.font.FontWeight(customFontWeight.coerceIn(200, 900))
+            fun androidx.compose.ui.text.TextStyle.applyCustom(): androidx.compose.ui.text.TextStyle = copy(
+                fontFamily = customFontFamily ?: fontFamily,
+                fontWeight = if (customFontFamily != null || customFontWeight != 400) w else fontWeight,
+                fontSize = if (fontScale != 1.0f) fontSize * fontScale.coerceIn(0.8f, 1.4f) else fontSize
+            )
+            base.copy(
+                displayLarge = base.displayLarge.applyCustom(),
+                displayMedium = base.displayMedium.applyCustom(),
+                displaySmall = base.displaySmall.applyCustom(),
+                headlineLarge = base.headlineLarge.applyCustom(),
+                headlineMedium = base.headlineMedium.applyCustom(),
+                headlineSmall = base.headlineSmall.applyCustom(),
+                titleLarge = base.titleLarge.applyCustom(),
+                titleMedium = base.titleMedium.applyCustom(),
+                titleSmall = base.titleSmall.applyCustom(),
+                bodyLarge = base.bodyLarge.applyCustom(),
+                bodyMedium = base.bodyMedium.applyCustom(),
+                bodySmall = base.bodySmall.applyCustom(),
+                labelLarge = base.labelLarge.applyCustom(),
+                labelMedium = base.labelMedium.applyCustom(),
+                labelSmall = base.labelSmall.applyCustom()
+            )
+        }
+    }
+
     val shapes = Shapes(
         small = RoundedCornerShape(16.dp),
         medium = RoundedCornerShape(24.dp),
@@ -232,7 +289,7 @@ fun LaunchTheme(
     CompositionLocalProvider(LocalLaunchPalette provides palette) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = LaunchTypography,
+            typography = typography,
             shapes = shapes,
             content = content
         )

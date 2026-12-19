@@ -83,6 +83,30 @@ import com.example.ui.screens.WidgetEditorSheet
 import com.example.ui.screens.WidgetPickerScreen
 import com.example.ui.theme.LaunchTheme
 import com.example.ui.theme.LaunchTokens
+import android.content.pm.LauncherApps
+import android.os.Build
+import android.view.KeyEvent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import com.example.data.AppExtraConfig
+import com.example.data.IconGestureAction
+import com.example.data.LauncherExtrasState
+import com.example.services.AppMetaHelper
+import com.example.services.AppTimerManager
+import com.example.services.AutoBackupScheduler
+import com.example.services.CustomFontManager
+import com.example.services.LocalBackupHelper
+import com.example.services.ShakeGestureDetector
+import com.example.services.ShortcutExecutor
+import com.example.services.ThemeScheduleHelper
+import com.example.ui.screens.FeedPageScreen
+import com.example.ui.screens.PageOverviewSheet
 import kotlinx.coroutines.delay
 
 class MainActivity : FragmentActivity() {
@@ -91,6 +115,7 @@ class MainActivity : FragmentActivity() {
     private var appWidgetManager: AppWidgetManager? = null
     private var pendingAppWidgetId: Int = -1
     private var inSafeMode: Boolean = false
+    private var shakeDetector: ShakeGestureDetector? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,14 +154,34 @@ class MainActivity : FragmentActivity() {
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
+            val scheduledDark = remember(
+                settings.autoThemeSchedule, settings.autoThemeDarkStartHour, settings.autoThemeLightStartHour,
+                settings.weatherLat, settings.weatherLon
+            ) {
+                ThemeScheduleHelper.shouldBeDarkNow(
+                    schedule = settings.autoThemeSchedule,
+                    darkStartHour = settings.autoThemeDarkStartHour,
+                    lightStartHour = settings.autoThemeLightStartHour,
+                    lat = settings.weatherLat,
+                    lon = settings.weatherLon
+                )
+            }
+            val effectiveThemeMode = when (scheduledDark) {
+                true -> ThemeMode.DARK
+                false -> ThemeMode.LIGHT
+                null -> settings.themeMode
+            }
             val resolvedDark = when (settings.surfaceStyle) {
                 SurfaceStyle.PURE_BLACK, SurfaceStyle.DARK_GRAY -> true
                 SurfaceStyle.WHITE -> false
-                SurfaceStyle.AUTO -> when (settings.themeMode) {
+                SurfaceStyle.AUTO -> when (effectiveThemeMode) {
                     ThemeMode.DARK -> true
                     ThemeMode.LIGHT -> false
                     ThemeMode.SYSTEM -> systemDark
                 }
+            }
+            val customFontFamily = remember(settings.customFontPath) {
+                CustomFontManager.getFontFamily(settings.customFontPath)
             }
             LaunchedEffect(settings.hideStatusBar, settings.hideNavBar, resolvedDark) {
                 runCatching {
@@ -187,12 +232,12 @@ class MainActivity : FragmentActivity() {
                 CrashLogger.markStartupSucceeded(this@MainActivity)
             }
             LaunchTheme(
-                themeMode = settings.themeMode,
+                themeMode = effectiveThemeMode,
                 surfaceStyle = settings.surfaceStyle,
                 accentColorHex = settings.accentColorHex,
                 cornerRadiusDp = settings.cornerRadiusDp,
                 outlineThicknessDp = settings.outlineThicknessDp,
-                fontScale = settings.fontScale.multiplier,
+                fontScale = (settings.fontScale.multiplier * settings.globalFontScaleMultiplier).coerceIn(0.8f, 1.4f),
                 clockFont = settings.clockFont,
                 labelFont = settings.labelFont,
                 widgetFont = settings.widgetFont,
@@ -203,7 +248,12 @@ class MainActivity : FragmentActivity() {
                 iconTintEnabled = settings.iconTintEnabled,
                 iconTintColorHex = settings.iconTintColorHex,
                 iconTintStrength = settings.iconTintStrength,
-                iconStyleMode = settings.iconStyleMode
+                iconStyleMode = settings.iconStyleMode,
+                customSurfaceHex = settings.customSurfaceHex,
+                customTextHex = settings.customTextHex,
+                materialYouEnabled = settings.materialYouEnabled,
+                customFontFamily = customFontFamily,
+                customFontWeight = settings.customFontWeight
             ) {
                 LaunchRoot(
                     activity = this,
@@ -232,6 +282,14 @@ class MainActivity : FragmentActivity() {
         if (inSafeMode) return
         runCatching { appWidgetHost?.startListening() }
         viewModel.startSystemMonitoring()
+        if (shakeDetector == null) {
+            shakeDetector = ShakeGestureDetector(this) {
+                if (viewModel.settings.value.shakeShortcutEnabled) {
+                    viewModel.setOverlay(ActiveOverlay.DRAWER)
+                }
+            }
+        }
+        shakeDetector?.start()
     }
 
     override fun onResume() {
@@ -242,6 +300,25 @@ class MainActivity : FragmentActivity() {
         if (LaunchServiceGuard.isControlPanelArmed()) {
             ControlPanelOverlayManager.applySettings(this, viewModel.settings.value)
         }
+        // Verify persisted SAF backup folder permission and keep WorkManager schedule in sync
+        val s = viewModel.settings.value
+        val treeUri = s.localBackupTreeUri
+        if (!treeUri.isNullOrBlank()) {
+            val hasPerm = AutoBackupScheduler.hasPersistedWritePermission(this, treeUri)
+            if (hasPerm == s.autoBackupPermissionRevoked) {
+                viewModel.updateSettings {
+                    it.copy(
+                        autoBackupPermissionRevoked = !hasPerm,
+                        lastAutoBackupStatus = if (!hasPerm) "Permission revoked" else it.lastAutoBackupStatus
+                    )
+                }
+            }
+        }
+        AutoBackupScheduler.syncSchedule(this, s.autoBackupIntervalHours)
+        val limits = viewModel.extras.value.appConfigs.mapNotNull { (key, cfg) ->
+            if (cfg.dailyTimerMinutes > 0) key.substringBefore('/') to cfg.dailyTimerMinutes else null
+        }.toMap()
+        AppTimerManager.syncService(this, s.appTimersEnabled, limits)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -252,15 +329,74 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
-        val target = intent?.getStringExtra(ControlPanelOverlayService.EXTRA_OPEN_LAUNCH_OVERLAY) ?: return
+        if (intent == null) return
+        // Handle Android pinned shortcuts / widgets ("Add to home")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            (intent.action == LauncherApps.ACTION_CONFIRM_PIN_SHORTCUT || intent.action == LauncherApps.ACTION_CONFIRM_PIN_APPWIDGET)
+        ) {
+            runCatching {
+                val launcherApps = getSystemService(LAUNCHER_APPS_SERVICE) as? LauncherApps
+                val req = launcherApps?.getPinItemRequest(intent)
+                if (req != null && req.isValid) {
+                    if (req.requestType == LauncherApps.PinItemRequest.REQUEST_TYPE_SHORTCUT) {
+                        req.accept()
+                        val sc = req.shortcutInfo
+                        if (sc != null) {
+                            viewModel.updateExtras { ex ->
+                                val item = com.example.data.HomeShortcutItem(
+                                    id = "pin_${sc.id}",
+                                    kind = com.example.data.ShortcutKind.WEBSITE,
+                                    label = sc.shortLabel?.toString() ?: sc.id,
+                                    target = sc.`package`,
+                                    page = 0
+                                )
+                                ex.copy(homeShortcuts = (ex.homeShortcuts + item).distinctBy { it.id })
+                            }
+                        }
+                        viewModel.showMessage("Shortcut pinned")
+                    } else if (req.requestType == LauncherApps.PinItemRequest.REQUEST_TYPE_APPWIDGET) {
+                        val id = appWidgetHost?.allocateAppWidgetId() ?: -1
+                        if (id != -1) {
+                            val opts = Bundle().apply { putInt(AppWidgetManager.EXTRA_APPWIDGET_ID, id) }
+                            if (req.accept(opts)) viewModel.addAndroidWidget(id)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        val timerPkg = intent.getStringExtra(AppTimerManager.EXTRA_TIMER_LIMIT_PKG)
+        if (!timerPkg.isNullOrBlank()) {
+            val timerMin = intent.getIntExtra(AppTimerManager.EXTRA_TIMER_LIMIT_MIN, 0)
+            intent.removeExtra(AppTimerManager.EXTRA_TIMER_LIMIT_PKG)
+            intent.removeExtra(AppTimerManager.EXTRA_TIMER_LIMIT_MIN)
+            AppTimerManager.reportLimitHit(timerPkg, timerMin)
+            return
+        }
+        val target = intent.getStringExtra(ControlPanelOverlayService.EXTRA_OPEN_LAUNCH_OVERLAY) ?: return
         intent.removeExtra(ControlPanelOverlayService.EXTRA_OPEN_LAUNCH_OVERLAY)
         val overlay = runCatching { ActiveOverlay.valueOf(target) }.getOrNull() ?: return
         viewModel.setOverlay(overlay)
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val s = viewModel.settings.value
+        if (!inSafeMode && s.volumeKeyShortcutsEnabled &&
+            viewModel.activeOverlay.value == ActiveOverlay.NONE &&
+            event.action == KeyEvent.ACTION_DOWN &&
+            event.isLongPress &&
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        ) {
+            viewModel.setOverlay(ActiveOverlay.DRAWER)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onStop() {
         super.onStop()
         if (inSafeMode) return
+        shakeDetector?.stop()
         viewModel.stopSystemMonitoring()
         runCatching { appWidgetHost?.stopListening() }
     }
@@ -352,7 +488,31 @@ private fun LaunchRoot(
     val placedStickers by viewModel.placedStickers.collectAsStateWithLifecycle()
     val captures by viewModel.captures.collectAsStateWithLifecycle()
     val availableIconPacks by viewModel.availableIconPacks.collectAsStateWithLifecycle()
+    val extras by viewModel.extras.collectAsStateWithLifecycle()
+    val currentPage by viewModel.currentPage.collectAsStateWithLifecycle()
     var dragFingerOffset by remember { mutableStateOf(Offset.Zero) }
+    var showPageOverview by remember { mutableStateOf(false) }
+    var showFeedPage by remember { mutableStateOf(false) }
+
+    val launchAppGuarded: (com.example.data.AppInfo) -> Unit = { app ->
+        val cfg = extras.appConfigs[app.key]
+        val timerMin = cfg?.dailyTimerMinutes ?: 0
+        if (settings.appTimersEnabled && timerMin > 0) {
+            val usedMs = AppMetaHelper.readPerAppScreenTime(activity, maxItems = 40)
+                .firstOrNull { it.first == app.packageName }?.second ?: 0L
+            if (usedMs >= timerMin * 60_000L) {
+                viewModel.showMessage("${app.label} daily timer reached (${timerMin}m)")
+            } else if (cfg?.lockedBiometric == true) {
+                BiometricHelper.authenticate(activity, onSuccess = { viewModel.launchApp(app) }, onError = { viewModel.showMessage(it) })
+            } else {
+                viewModel.launchApp(app)
+            }
+        } else if (cfg?.lockedBiometric == true) {
+            BiometricHelper.authenticate(activity, onSuccess = { viewModel.launchApp(app) }, onError = { viewModel.showMessage(it) })
+        } else {
+            viewModel.launchApp(app)
+        }
+    }
 
     val widgetPickLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -360,12 +520,18 @@ private fun LaunchRoot(
         activity.handleWidgetPickResult(result.resultCode, result.data)
     }
 
-    // Predictive back handling across overlays, widget editor, folders, edit mode, and moving state
+    // Predictive back handling order: widget editor -> folder -> edit mode -> page overview -> feed -> drawer/overlays
     BackHandler(
-        enabled = editingWidgetId != null || activeOverlay != ActiveOverlay.NONE || openFolderId != null || isEditMode || movingItem != null
+        enabled = editingWidgetId != null || openFolderId != null || isEditMode || showPageOverview || showFeedPage || activeOverlay != ActiveOverlay.NONE || movingItem != null
     ) {
-        if (editingWidgetId != null) viewModel.openWidgetEditor(null)
-        else viewModel.navigateBack()
+        when {
+            editingWidgetId != null -> viewModel.openWidgetEditor(null)
+            openFolderId != null -> viewModel.closeFolder()
+            isEditMode -> viewModel.setEditMode(false)
+            showPageOverview -> showPageOverview = false
+            showFeedPage -> showFeedPage = false
+            else -> viewModel.navigateBack()
+        }
     }
 
     LaunchedEffect(toastMessage) {
@@ -377,6 +543,19 @@ private fun LaunchRoot(
 
     LaunchedEffect(stopwatchRunning, stopwatchElapsedMs) {
         DynamicIslandManager.updateStopwatch(stopwatchRunning, stopwatchElapsedMs)
+    }
+
+    val timerLimitHit by AppTimerManager.limitHit.collectAsStateWithLifecycle()
+
+    LaunchedEffect(settings.appTimersEnabled, extras.appConfigs) {
+        val limits = extras.appConfigs.mapNotNull { (key, cfg) ->
+            if (cfg.dailyTimerMinutes > 0) key.substringBefore('/') to cfg.dailyTimerMinutes else null
+        }.toMap()
+        AppTimerManager.syncService(activity, settings.appTimersEnabled, limits)
+    }
+
+    LaunchedEffect(settings.autoBackupIntervalHours) {
+        AutoBackupScheduler.syncSchedule(activity, settings.autoBackupIntervalHours)
     }
 
     fun requestHiddenUnlock() {
@@ -405,7 +584,7 @@ private fun LaunchRoot(
             weather, batteryInfo, todos, noteText, pinnedNotes,
             stopwatchElapsedMs, stopwatchRunning, stopwatchLaps, stepsCount,
             activeMedia, awayState, captures, placedStickers, privacyState,
-            torchOn, liveSystemState, allApps, drawerDragApp
+            torchOn, liveSystemState, allApps, drawerDragApp, extras
         ) {
             HomeScreenState(
                 settings = settings,
@@ -437,10 +616,11 @@ private fun LaunchRoot(
                 torchOn = torchOn,
                 liveState = liveSystemState,
                 allApps = allApps,
-                drawerDragApp = drawerDragApp
+                drawerDragApp = drawerDragApp,
+                extras = extras
             )
         }
-        val homeActions = remember(viewModel) {
+        val homeActions = remember(viewModel, launchAppGuarded) {
             HomeScreenActions(
                 onPageChanged = viewModel::setCurrentPage,
                 onSwipeUp = { viewModel.setOverlay(ActiveOverlay.DRAWER) },
@@ -448,7 +628,7 @@ private fun LaunchRoot(
                 onToggleTorch = viewModel::toggleTorch,
                 onEnterEditMode = { viewModel.setEditMode(true) },
                 onExitEditMode = { viewModel.setEditMode(false) },
-                onLaunchApp = viewModel::launchApp,
+                onLaunchApp = launchAppGuarded,
                 onOpenAppMenu = viewModel::openAppMenu,
                 onOpenFolder = viewModel::openFolder,
                 onCloseFolder = viewModel::closeFolder,
@@ -490,7 +670,27 @@ private fun LaunchRoot(
                 onApplyWallpaperColors = { viewModel.applyWallpaperColorsIfEnabled(forceEnable = true) },
                 onAddAppToHome = viewModel::addAppToHome,
                 onDropExternalAppAt = viewModel::dropExternalAppAt,
-                onCancelDrawerDrag = viewModel::cancelDrawerDrag
+                onCancelDrawerDrag = viewModel::cancelDrawerDrag,
+                onOpenPageOverview = { showPageOverview = true },
+                onOpenFeedPage = { showFeedPage = true },
+                onTriggerIconGesture = { app, item, action, target ->
+                    when (action) {
+                        IconGestureAction.OPEN_APP -> {
+                            val targetApp = target?.let { t -> allApps.firstOrNull { it.key == t || it.packageName == t } }
+                            if (targetApp != null) launchAppGuarded(targetApp)
+                        }
+                        IconGestureAction.OPEN_FOLDER -> {
+                            val fid = target?.toLongOrNull()
+                            if (fid != null) viewModel.openFolder(fid)
+                        }
+                        IconGestureAction.SHORTCUT -> {
+                            val sc = target?.let { id -> extras.homeShortcuts.firstOrNull { it.id == id } }
+                            if (sc != null) ShortcutExecutor.launch(activity, sc)
+                        }
+                        IconGestureAction.QUICK_MENU -> viewModel.openAppMenu(app, item)
+                        IconGestureAction.NONE -> Unit
+                    }
+                }
             )
         }
         val hideHomeBehindOverlay = activeOverlay == ActiveOverlay.DRAWER ||
@@ -505,7 +705,9 @@ private fun LaunchRoot(
         }
 
         val speedFactor = settings.animationSpeed.coerceIn(0.5f, 2.0f)
-        val effectiveReduceMotion = settings.reduceMotion || settings.performanceMode
+        val batteryLow = settings.batteryAwareModeEnabled &&
+            (liveSystemState.batteryPct ?: 100) <= settings.batteryAwareThresholdPct
+        val effectiveReduceMotion = settings.reduceMotion || settings.performanceMode || batteryLow
         val overlayStiffness = (Spring.StiffnessMediumLow * speedFactor).coerceIn(220f, 1200f)
         val overlayDamping = if (effectiveReduceMotion) {
             Spring.DampingRatioNoBouncy
@@ -538,7 +740,7 @@ private fun LaunchRoot(
                 showHiddenMode = showHiddenInDrawer,
                 hiddenVaultUnlocked = hiddenVaultUnlocked,
                 onSearchChange = viewModel::updateSearchQuery,
-                onLaunchApp = viewModel::launchApp,
+                onLaunchApp = launchAppGuarded,
                 onLongPressApp = { viewModel.openAppMenu(it, null) },
                 onStartDragApp = { app, rootPos ->
                     dragFingerOffset = rootPos
@@ -549,7 +751,17 @@ private fun LaunchRoot(
                 onRequestHiddenUnlock = ::requestHiddenUnlock,
                 onExitHiddenMode = { viewModel.toggleShowHiddenInDrawer(false) },
                 onOpenHiddenManage = { viewModel.setOverlay(ActiveOverlay.HIDDEN_MANAGE) },
-                onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) },
+                extras = extras,
+                isCharging = liveSystemState.isCharging == true,
+                onRecordSearch = viewModel::recordRecentSearch,
+                onClearRecentSearches = { viewModel.updateExtras { it.copy(recentSearches = emptyList()) } },
+                onOpenClockScreen = { viewModel.setOverlay(ActiveOverlay.AOD) },
+                onClearRecentsRequested = {
+                    viewModel.updateSearchQuery("")
+                    viewModel.updateExtras { it.copy(recentSearches = emptyList()) }
+                    viewModel.showMessage("Cleared search history")
+                }
             )
         }
 
@@ -605,6 +817,11 @@ private fun LaunchRoot(
                 onRestoreJson = viewModel::restoreBackupJson,
                 onShowMessage = viewModel::showMessage,
                 onRunSelfCheck = viewModel::runSelfCheck,
+                extras = extras,
+                allApps = allApps,
+                onUpdateExtras = viewModel::updateExtras,
+                onExportBackupJsonSync = viewModel::exportBackupSnapshotSync,
+                onOpenPageOverview = { showPageOverview = true },
                 onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
             )
         }
@@ -726,6 +943,39 @@ private fun LaunchRoot(
             )
         }
 
+        AnimatedVisibility(visible = showPageOverview, enter = fadeIn(), exit = fadeOut()) {
+            PageOverviewSheet(
+                pageCount = settings.pageCount.coerceAtLeast(1),
+                currentPage = currentPage,
+                homeItems = homeItems,
+                widgets = widgets,
+                perPageGridCols = extras.perPageGridCols,
+                defaultGridCols = settings.gridColumns,
+                onJumpToPage = { p -> viewModel.setCurrentPage(p) },
+                onAddPage = viewModel::addPage,
+                onDeletePage = viewModel::deletePageAt,
+                onSwapPages = viewModel::swapPages,
+                onSetPageGridCols = { page, cols ->
+                    viewModel.updateExtras { ex -> ex.copy(perPageGridCols = ex.perPageGridCols + (page to cols)) }
+                },
+                onDismiss = { showPageOverview = false }
+            )
+        }
+
+        AnimatedVisibility(visible = showFeedPage, enter = fadeIn(), exit = fadeOut()) {
+            FeedPageScreen(
+                weather = weather,
+                liveState = liveSystemState,
+                allApps = allApps,
+                extras = extras,
+                calendarEnabled = settings.feedCalendarEnabled,
+                onEnableCalendar = { viewModel.updateSettings { it.copy(feedCalendarEnabled = true) } },
+                onUpdateExtras = viewModel::updateExtras,
+                onRefreshWeather = viewModel::refreshWeather,
+                onCloseToHome = { showFeedPage = false }
+            )
+        }
+
         // Long-press app menu dialog
         val menuApp = selectedApp
         if (menuApp != null) {
@@ -736,6 +986,12 @@ private fun LaunchRoot(
                 shortcuts = shortcuts,
                 isHidden = menuApp.key in hiddenKeys,
                 currentIconOverride = iconOverrides[menuApp.key] ?: "DEFAULT",
+                notificationCount = notificationCounts[menuApp.packageName] ?: 0,
+                appExtra = extras.appConfigs[menuApp.key] ?: AppExtraConfig(),
+                allApps = allApps,
+                folders = folders,
+                homeShortcuts = extras.homeShortcuts,
+                onUpdateAppExtra = { transform -> viewModel.updateAppExtra(menuApp.key, transform) },
                 onDismiss = { viewModel.openAppMenu(null, null) },
                 onLaunchShortcut = viewModel::startShortcut,
                 onMove = {
@@ -774,8 +1030,72 @@ private fun LaunchRoot(
                 onResetDefault = { viewModel.resetWidgetConfig(targetWidget.id) },
                 onSavePreset = viewModel::saveWidgetPreset,
                 onApplyPresetToAll = viewModel::applyWidgetPresetToAll,
-                onDismiss = { viewModel.openWidgetEditor(null) }
+                onDismiss = { viewModel.openWidgetEditor(null) },
+                stackTypesCsv = extras.stackWidgetTypesCsv[targetWidget.id].orEmpty(),
+                onUpdateStackTypes = { csv ->
+                    viewModel.updateExtras { ex ->
+                        val next = ex.stackWidgetTypesCsv.toMutableMap()
+                        if (csv.isBlank()) next.remove(targetWidget.id) else next[targetWidget.id] = csv
+                        ex.copy(stackWidgetTypesCsv = next)
+                    }
+                },
+                onToggleStackAutoRotate = { enabled ->
+                    viewModel.updateSettings { it.copy(stackAutoRotateEnabled = enabled) }
+                },
+                onToggleStackVertical = { enabled ->
+                    viewModel.updateSettings { it.copy(stackVerticalSwipeEnabled = enabled) }
+                }
             )
+        }
+
+        // Full-screen App Timer "Limit reached" overlay
+        val activeHit = timerLimitHit
+        if (activeHit != null) {
+            val hitAppLabel = remember(activeHit.packageName, allApps) {
+                allApps.firstOrNull { it.packageName == activeHit.packageName }?.label
+                    ?: activeHit.packageName.substringAfterLast('.')
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(LaunchTokens.palette.background.copy(alpha = 0.96f))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = LaunchTokens.palette.card,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Limit reached", style = MaterialTheme.typography.headlineSmall, color = LaunchTokens.palette.onSurface)
+                        Text(
+                            "$hitAppLabel reached your ${activeHit.limitMinutes}-minute daily timer.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LaunchTokens.palette.muted
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { AppTimerManager.dismissLimitHit() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Close")
+                            }
+                            Button(
+                                onClick = { AppTimerManager.snoozeFiveMinutes(activeHit.packageName) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Add 5 minutes")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Floating icon preview while dragging from drawer (positioned in draw phase with zero recomposition)

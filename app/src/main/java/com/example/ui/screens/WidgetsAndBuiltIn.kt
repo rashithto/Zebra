@@ -27,10 +27,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
@@ -196,7 +201,8 @@ fun WidgetContainerCard(
     awayState: AwayTimeState,
     captures: List<CaptureItem>,
     callbacks: WidgetCallbacks,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stackWidgetTypesCsv: String? = null
 ) {
     val onLongPressEdit = callbacks.onLongPressEdit
     val onResize = callbacks.onResize
@@ -274,53 +280,142 @@ fun WidgetContainerCard(
                 )
         ) {
             if (widget.isBuiltIn) {
-                when (widget.builtInType) {
-                    BuiltInWidgetType.TEXT_STATUS.name -> TextStatusWidget(settings, weather, style, fg, accent)
-                    BuiltInWidgetType.CLOCK.name -> DotClockWidget(style, fg, accent, weather = weather, batteryInfo = batteryInfo)
-                    BuiltInWidgetType.ANALOG_CLOCK.name -> AnalogClockWidget(style, fg, accent)
-                    BuiltInWidgetType.CALM_CLOCK.name -> CalmRadialClockWidget(fg, accent)
-                    BuiltInWidgetType.OUTLINE_CLOCK.name -> OutlineClockWidget(fg, accent)
-                    BuiltInWidgetType.DATE.name -> DateWidget(style, fg, accent)
-                    BuiltInWidgetType.WEATHER.name -> WeatherWidget(weather, style, fg, accent, onRefreshWeather)
-                    BuiltInWidgetType.BATTERY.name -> BatteryWidget(batteryInfo, style, fg, accent)
-                    BuiltInWidgetType.CALENDAR.name -> CalendarWidget(style, fg, accent)
-                    BuiltInWidgetType.TODO.name -> TodoWidget(todos, style, fg, accent, onAddTodo, onToggleTodo, onDeleteTodo, onMoveTodo)
-                    BuiltInWidgetType.NOTES.name -> {
-                        val slot = style.noteIndex.coerceIn(0, 3)
-                        val content = if (slot == 0) noteText else pinnedNotes.getOrElse(slot) { "" }
-                        NotesWidget(
-                            slot = slot,
-                            noteText = content,
-                            style = style,
-                            fg = fg,
-                            accent = accent,
-                            onSave = { text ->
-                                if (slot == 0) onSaveNote(text) else onSavePinnedNote(slot, text)
-                            }
-                        )
+                @Composable
+                fun renderBuiltInType(typeName: String?) {
+                    val scrollable = settings.scrollableWidgetsEnabled &&
+                        typeName != BuiltInWidgetType.TODO.name &&
+                        typeName != BuiltInWidgetType.CAPTURE.name
+                    val bodyMod = if (scrollable) {
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    } else {
+                        Modifier.fillMaxSize()
                     }
-                    BuiltInWidgetType.STOPWATCH.name -> StopwatchWidget(
-                        elapsedMs = stopwatchElapsedMs,
-                        running = stopwatchRunning,
-                        laps = stopwatchLaps,
-                        style = style,
-                        fg = fg,
-                        accent = accent,
-                        onToggle = onToggleStopwatch,
-                        onReset = onResetStopwatch,
-                        onLap = onLapStopwatch
-                    )
-                    BuiltInWidgetType.RECORD_PILL.name -> RecordPillWidget(accent = accent, fg = fg, onOpenCapture = onOpenCapture)
-                    BuiltInWidgetType.TORCH_BUTTON.name -> TorchCircleWidget(fg = fg, accent = accent)
-                    BuiltInWidgetType.MUSIC.name -> MusicWidget(media, style, fg, accent)
-                    BuiltInWidgetType.COUNTDOWN.name -> CountdownWidget(style, fg, accent)
-                    BuiltInWidgetType.AWAY_TIME.name -> AwayTimeWidget(awayState, style, fg, accent, onOpenAwayTime)
-                    BuiltInWidgetType.CAPTURE.name -> CaptureWidget(captures, style, fg, accent, onOpenCapture)
-                    BuiltInWidgetType.QUOTE.name -> QuoteWidget(style, fg, accent)
-                    BuiltInWidgetType.STEPS.name -> StepsWidget(stepsCount, style, fg, accent)
-                    BuiltInWidgetType.SYSTEM.name -> SystemUsageWidget(style, fg, accent)
-                    BuiltInWidgetType.CONTACTS.name -> QuickContactsWidget(style, fg, accent)
-                    else -> DotClockWidget(style, fg, accent, weather = weather, batteryInfo = batteryInfo)
+                    Box(modifier = bodyMod) {
+                        when (typeName) {
+                            BuiltInWidgetType.TEXT_STATUS.name -> TextStatusWidget(settings, weather, style, fg, accent)
+                            BuiltInWidgetType.CLOCK.name -> DotClockWidget(style, fg, accent, weather = weather, batteryInfo = batteryInfo)
+                            BuiltInWidgetType.ANALOG_CLOCK.name -> AnalogClockWidget(style, fg, accent)
+                            BuiltInWidgetType.CALM_CLOCK.name -> CalmRadialClockWidget(fg, accent)
+                            BuiltInWidgetType.OUTLINE_CLOCK.name -> OutlineClockWidget(fg, accent)
+                            BuiltInWidgetType.DATE.name -> DateWidget(style, fg, accent)
+                            BuiltInWidgetType.WEATHER.name -> WeatherWidget(weather, style, fg, accent, onRefreshWeather)
+                            BuiltInWidgetType.BATTERY.name -> BatteryWidget(batteryInfo, style, fg, accent)
+                            BuiltInWidgetType.CALENDAR.name -> CalendarWidget(style, fg, accent)
+                            BuiltInWidgetType.TODO.name -> TodoWidget(todos, style, fg, accent, onAddTodo, onToggleTodo, onDeleteTodo, onMoveTodo)
+                            BuiltInWidgetType.NOTES.name -> {
+                                val slot = style.noteIndex.coerceIn(0, 3)
+                                val content = if (slot == 0) noteText else pinnedNotes.getOrElse(slot) { "" }
+                                NotesWidget(
+                                    slot = slot,
+                                    noteText = content,
+                                    style = style,
+                                    fg = fg,
+                                    accent = accent,
+                                    onSave = { text ->
+                                        if (slot == 0) onSaveNote(text) else onSavePinnedNote(slot, text)
+                                    }
+                                )
+                            }
+                            BuiltInWidgetType.STOPWATCH.name -> StopwatchWidget(
+                                elapsedMs = stopwatchElapsedMs,
+                                running = stopwatchRunning,
+                                laps = stopwatchLaps,
+                                style = style,
+                                fg = fg,
+                                accent = accent,
+                                onToggle = onToggleStopwatch,
+                                onReset = onResetStopwatch,
+                                onLap = onLapStopwatch
+                            )
+                            BuiltInWidgetType.RECORD_PILL.name -> RecordPillWidget(accent = accent, fg = fg, onOpenCapture = onOpenCapture)
+                            BuiltInWidgetType.TORCH_BUTTON.name -> TorchCircleWidget(fg = fg, accent = accent)
+                            BuiltInWidgetType.MUSIC.name -> MusicWidget(media, style, fg, accent)
+                            BuiltInWidgetType.COUNTDOWN.name -> CountdownWidget(style, fg, accent)
+                            BuiltInWidgetType.AWAY_TIME.name -> AwayTimeWidget(awayState, style, fg, accent, onOpenAwayTime)
+                            BuiltInWidgetType.CAPTURE.name -> CaptureWidget(captures, style, fg, accent, onOpenCapture)
+                            BuiltInWidgetType.QUOTE.name -> QuoteWidget(style, fg, accent)
+                            BuiltInWidgetType.STEPS.name -> StepsWidget(stepsCount, style, fg, accent)
+                            BuiltInWidgetType.SYSTEM.name -> SystemUsageWidget(style, fg, accent)
+                            BuiltInWidgetType.CONTACTS.name -> QuickContactsWidget(style, fg, accent)
+                            else -> DotClockWidget(style, fg, accent, weather = weather, batteryInfo = batteryInfo)
+                        }
+                    }
+                }
+
+                val stackList = remember(widget.builtInType, stackWidgetTypesCsv, settings.stackWidgetsEnabled) {
+                    if (!settings.stackWidgetsEnabled) listOfNotNull(widget.builtInType)
+                    else {
+                        val extras = stackWidgetTypesCsv.orEmpty()
+                            .split(",")
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        (listOfNotNull(widget.builtInType) + extras).distinct().take(5)
+                    }
+                }
+
+                if (stackList.size >= 2) {
+                    val stackPagerState = rememberPagerState(pageCount = { stackList.size })
+                    LaunchedEffect(settings.stackAutoRotateEnabled, stackList.size) {
+                        if (settings.stackAutoRotateEnabled && stackList.size >= 2) {
+                            while (true) {
+                                delay(6000L)
+                                val next = (stackPagerState.currentPage + 1) % stackList.size
+                                runCatching { stackPagerState.animateScrollToPage(next) }
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (settings.stackVerticalSwipeEnabled) {
+                            VerticalPager(
+                                state = stackPagerState,
+                                modifier = Modifier.fillMaxSize()
+                            ) { idx ->
+                                renderBuiltInType(stackList[idx])
+                            }
+                        } else {
+                            HorizontalPager(
+                                state = stackPagerState,
+                                modifier = Modifier.fillMaxSize()
+                            ) { idx ->
+                                renderBuiltInType(stackList[idx])
+                            }
+                        }
+                        if (settings.stackVerticalSwipeEnabled) {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                repeat(stackList.size) { i ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (i == stackPagerState.currentPage) 6.dp else 4.dp)
+                                            .clip(CircleShape)
+                                            .background(if (i == stackPagerState.currentPage) accent else fg.copy(alpha = 0.35f))
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                repeat(stackList.size) { i ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (i == stackPagerState.currentPage) 6.dp else 4.dp)
+                                            .clip(CircleShape)
+                                            .background(if (i == stackPagerState.currentPage) accent else fg.copy(alpha = 0.35f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    renderBuiltInType(widget.builtInType)
                 }
             } else {
                 val context = LocalContext.current
@@ -886,21 +981,15 @@ private fun CalendarWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
         }
 
         if (style.calendarStyle == CalendarVisualStyle.UPCOMING) {
-            val sampleEvents = remember(style.calendarFilter) {
-                listOf(
-                    "TODAY · 14:00" to "Design review",
-                    "TMRW · 09:30" to "Focus block",
-                    "FRI · 17:00" to "Weekly wrap"
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = "No calendar source connected",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted
                 )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                sampleEvents.forEachIndexed { idx, (whenStr, title) ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.size(5.dp).clip(CircleShape).background(if (idx == 0) accent else fg))
-                        Text(whenStr, fontFamily = SpaceMonoFontFamily, fontSize = 9.sp, color = palette.muted)
-                        Text(title, style = MaterialTheme.typography.bodySmall, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
             }
         } else {
             val headers = if (style.calendarStartMonday) listOf("M", "T", "W", "T", "F", "S", "S") else listOf("S", "M", "T", "W", "T", "F", "S")

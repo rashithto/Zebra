@@ -82,6 +82,9 @@ import com.example.data.deserializeGestureMap
 import com.example.data.serializeGestureMap
 import com.example.services.ControlPanelOverlayManager
 import com.example.services.LaunchAccessibilityService
+import androidx.compose.runtime.collectAsState
+import com.example.services.AccessibilityToggleController
+import com.example.services.DirectToggleAccessStatus
 import com.example.services.PermissionHelper
 import com.example.services.SystemControlHelper
 import androidx.compose.ui.text.font.FontWeight
@@ -113,6 +116,11 @@ fun SettingsScreen(
     onRestoreJson: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     onRunSelfCheck: () -> List<Pair<String, String>> = { emptyList() },
+    extras: com.example.data.LauncherExtrasState = com.example.data.LauncherExtrasState(),
+    allApps: List<com.example.data.AppInfo> = emptyList(),
+    onUpdateExtras: ((com.example.data.LauncherExtrasState) -> com.example.data.LauncherExtrasState) -> Unit = {},
+    onExportBackupJsonSync: () -> String = { "" },
+    onOpenPageOverview: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val palette = LaunchTokens.palette
@@ -332,6 +340,30 @@ fun SettingsScreen(
                 }
             }
 
+            SectionHeader("STATUS LINE", accentDot = true)
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Icons appear only when their real system state is active and readable.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted
+                    )
+                    SettingSwitchRow("Alarm", "Shown only when a future alarm is set", settings.statusShowAlarm) { v -> onUpdateSettings { it.copy(statusShowAlarm = v) } }
+                    SettingSwitchRow("Silent / Vibrate", "Hidden in normal ringer mode", settings.statusShowRinger) { v -> onUpdateSettings { it.copy(statusShowRinger = v) } }
+                    SettingSwitchRow("Do Not Disturb", "Hidden when interruption filter is ALL", settings.statusShowDnd) { v -> onUpdateSettings { it.copy(statusShowDnd = v) } }
+                    SettingSwitchRow("Wi-Fi", "Shown only when connected with signal", settings.statusShowWifi) { v -> onUpdateSettings { it.copy(statusShowWifi = v) } }
+                    SettingSwitchRow("Mobile data", "Network type & signal bars", settings.statusShowMobile) { v -> onUpdateSettings { it.copy(statusShowMobile = v) } }
+                    SettingSwitchRow("Bluetooth", "Requires Nearby devices permission", settings.statusShowBluetooth) { v -> onUpdateSettings { it.copy(statusShowBluetooth = v) } }
+                    SettingSwitchRow("Airplane mode", "Shown when airplane mode is on", settings.statusShowAirplane) { v -> onUpdateSettings { it.copy(statusShowAirplane = v) } }
+                    SettingSwitchRow("Location", "Shown when location services are on", settings.statusShowLocation) { v -> onUpdateSettings { it.copy(statusShowLocation = v) } }
+                    SettingSwitchRow("Hotspot", "Shown when Wi-Fi hotspot is active", settings.statusShowHotspot) { v -> onUpdateSettings { it.copy(statusShowHotspot = v) } }
+                    SettingSwitchRow("VPN", "Shown when a VPN transport is active", settings.statusShowVpn) { v -> onUpdateSettings { it.copy(statusShowVpn = v) } }
+                    SettingSwitchRow("Rotation lock", "Shown when auto-rotate is off", settings.statusShowRotationLock) { v -> onUpdateSettings { it.copy(statusShowRotationLock = v) } }
+                    SettingSwitchRow("Battery saver", "Shown when power save mode is on", settings.statusShowBatterySaver) { v -> onUpdateSettings { it.copy(statusShowBatterySaver = v) } }
+                    SettingSwitchRow("Battery & charging", "Exact % from system battery broadcast", settings.statusShowBattery) { v -> onUpdateSettings { it.copy(statusShowBattery = v) } }
+                }
+            }
+
             SectionHeader("GRID & GESTURES")
             FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -512,68 +544,81 @@ fun SettingsScreen(
                         checked = settings.panelShowMediaCard,
                         onCheckedChange = { onUpdateSettings { s -> s.copy(panelShowMediaCard = it) } }
                     )
+                    val a11yConnected by LaunchAccessibilityService.isConnected.collectAsState()
+                    val directToggleLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                    androidx.compose.runtime.DisposableEffect(directToggleLifecycle) {
+                        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                directToggleStatus = AccessibilityToggleController.getAccessStatus(context).label
+                            }
+                        }
+                        directToggleLifecycle.lifecycle.addObserver(obs)
+                        onDispose { directToggleLifecycle.lifecycle.removeObserver(obs) }
+                    }
+                    val directToggleAccess = remember(a11yConnected, directToggleStatus) {
+                        AccessibilityToggleController.getAccessStatus(context)
+                    }
                     SettingSwitchRow(
-                        title = "Direct toggles (advanced)",
-                        subtitle = "Try direct Wi-Fi, Bluetooth, mobile data & airplane toggles when WRITE_SECURE_SETTINGS is granted. Falls back to system panels otherwise.",
+                        title = "Direct toggles",
+                        subtitle = "Uses Accessibility when you tap Wi-Fi, mobile data, Bluetooth, airplane, hotspot, or location tiles. Falls back to Settings if unavailable.",
                         checked = settings.directTogglesEnabled,
-                        onCheckedChange = { onUpdateSettings { s -> s.copy(directTogglesEnabled = it) } }
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { s -> s.copy(directTogglesEnabled = enabled) }
+                            directToggleStatus = AccessibilityToggleController.getAccessStatus(context).label
+                        }
                     )
-                    if (settings.directTogglesEnabled) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(palette.elevated)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.elevated)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("ONE-TAP TOGGLE SETUP", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                            Text("ACCESSIBILITY STATUS", style = MaterialTheme.typography.labelMedium, color = palette.muted)
                             Text(
-                                "1. Enable Wireless Debugging or connect via USB/Shizuku.\n" +
-                                    "2. Grant permission:\n" +
-                                    "adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS\n" +
-                                    "3. On Android 10+/13+, Wi-Fi & Bluetooth direct toggling remain restricted by the OS; Launch safely falls back to the system panel.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = directToggleAccess.label,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontFamily = GeistMonoFontFamily,
-                                color = palette.muted
+                                fontWeight = FontWeight.Bold,
+                                color = if (directToggleAccess == DirectToggleAccessStatus.READY) palette.accent else palette.onSurface
                             )
-                            directToggleStatus?.let { status ->
-                                Text(
-                                    status,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = GeistMonoFontFamily,
-                                    color = palette.onSurface
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                MonoPillChip(
-                                    label = "Check status",
-                                    selected = true,
-                                    useAccent = true,
-                                    onClick = {
-                                        val wss = PermissionHelper.hasWriteSecureSettings(context)
-                                        val a11y = LaunchAccessibilityService.isAvailable()
-                                        directToggleStatus = buildString {
-                                            append("WRITE_SECURE_SETTINGS: ")
-                                            append(if (wss) "GRANTED" else "MISSING (panel fallback)")
-                                            append("\nAccessibility: ")
-                                            append(if (a11y) "ON (QS fallback only where reliable)" else "OFF")
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).testTag("check_direct_toggle_status")
-                                )
-                                MonoPillChip(
-                                    label = "Copy ADB",
-                                    selected = false,
-                                    onClick = {
-                                        val cmd = "adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("ADB command", cmd))
-                                        directToggleStatus = "Copied ADB command."
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                        }
+                        Text(
+                            "App info > ⋮ > Allow restricted settings, then enable Launch in Accessibility",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.muted
+                        )
+                        Text(
+                            "Privacy: Screen content is read only during a toggle action and is never stored or logged.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.muted
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            MonoPillChip(
+                                label = "App info",
+                                selected = false,
+                                onClick = {
+                                    AccessibilityToggleController.openAppInfo(context)
+                                    directToggleStatus = AccessibilityToggleController.getAccessStatus(context).label
+                                },
+                                modifier = Modifier.weight(1f).testTag("direct_toggle_app_info_button")
+                            )
+                            MonoPillChip(
+                                label = "Accessibility settings",
+                                selected = directToggleAccess == DirectToggleAccessStatus.READY,
+                                useAccent = directToggleAccess == DirectToggleAccessStatus.READY,
+                                onClick = {
+                                    AccessibilityToggleController.openAccessibilitySettings(context)
+                                    directToggleStatus = AccessibilityToggleController.getAccessStatus(context).label
+                                },
+                                modifier = Modifier.weight(1f).testTag("direct_toggle_accessibility_button")
+                            )
                         }
                     }
                     Text("TILE CORNER ROUNDNESS · ${settings.panelTileCornerDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
@@ -941,6 +986,27 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            EnhancementSettingsSection(
+                settings = settings,
+                extras = extras,
+                allApps = allApps,
+                onUpdateSettings = onUpdateSettings,
+                onUpdateExtras = onUpdateExtras,
+                onExportBackupJson = onExportBackupJsonSync,
+                onShareText = { name, json ->
+                    runCatching {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Launch preset: $name")
+                            putExtra(Intent.EXTRA_TEXT, json)
+                        }
+                        context.startActivity(Intent.createChooser(sendIntent, "Share preset"))
+                    }
+                },
+                onOpenPageOverview = onOpenPageOverview,
+                onShowMessage = onShowMessage
+            )
 
             // Version footer (tap 7x to unlock hidden Developer section)
             FlatCard(
@@ -1323,7 +1389,7 @@ private fun NavigationGesturesCard(
 }
 
 @Composable
-private fun SettingSwitchRow(
+internal fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,

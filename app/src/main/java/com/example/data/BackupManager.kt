@@ -10,10 +10,11 @@ object BackupManager {
         widgetConfigs: Map<Long, WidgetStyleConfig> = emptyMap(),
         widgetPresets: List<WidgetPreset> = emptyList(),
         themePresets: List<ThemePreset> = emptyList(),
-        pinnedNotes: List<String> = emptyList()
+        pinnedNotes: List<String> = emptyList(),
+        extras: LauncherExtrasState? = null
     ): String {
         val root = JSONObject()
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("type", "launch_backup")
         root.put("theme", serializeTheme(settings))
         root.put("fullSettings", JSONObject(SettingsStore.serializeSettings(settings)))
@@ -21,6 +22,7 @@ object BackupManager {
         root.put("widgetPresets", JSONArray(serializeWidgetPresets(widgetPresets)))
         root.put("themePresets", JSONArray(serializeThemePresets(themePresets)))
         root.put("pinnedNotes", JSONArray(pinnedNotes))
+        extras?.let { root.put("extras", JSONObject(it.toJsonString())) }
         root.put("homeItems", JSONArray().apply {
             snapshot.homeItems.forEach { h ->
                 put(JSONObject().apply {
@@ -111,7 +113,8 @@ object BackupManager {
         val widgetConfigs: Map<Long, WidgetStyleConfig>?,
         val widgetPresets: List<WidgetPreset>?,
         val themePresets: List<ThemePreset>?,
-        val pinnedNotes: List<String>?
+        val pinnedNotes: List<String>?,
+        val extras: LauncherExtrasState? = null
     )
 
     fun parseBackupFull(jsonString: String, current: LauncherSettings): ParsedBackup {
@@ -217,7 +220,8 @@ object BackupManager {
             widgetConfigs = root.optJSONObject("widgetConfigs")?.let { deserializeWidgetConfigs(it.toString()) },
             widgetPresets = root.optJSONArray("widgetPresets")?.let { deserializeWidgetPresets(it.toString()) },
             themePresets = root.optJSONArray("themePresets")?.let { deserializeThemePresets(it.toString()) },
-            pinnedNotes = root.optJSONArray("pinnedNotes")?.let { deserializeStringList(it.toString()) }
+            pinnedNotes = root.optJSONArray("pinnedNotes")?.let { deserializeStringList(it.toString()) },
+            extras = root.optJSONObject("extras")?.let { LauncherExtrasState.fromJsonString(it.toString()) }
         )
     }
 }

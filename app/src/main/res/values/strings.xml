@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Launch</string>
     <string name="accessibility_service_label">Launch gestures</string>
-    <string name="accessibility_service_description">Allows Launch to optionally lock the screen on double-tap, provide built-in Back/Home/Recents edge gestures, and display the Control Panel overlay reliably on HyperOS. Launch never reads screen content.</string>
+    <string name="accessibility_service_description">Allows Launch to lock the screen on double-tap, provide Back/Home/Recents edge gestures, show the Control Panel overlay, and optionally perform user-initiated Direct toggles. Screen content is read only during a toggle tap and is never stored or logged.</string>
     <string name="dynamic_island_channel_name">Dynamic Island</string>
     <string name="dynamic_island_notification_title">Dynamic Island active</string>
     <string name="overlay_panel_channel_name">Control Panel Overlay</string>

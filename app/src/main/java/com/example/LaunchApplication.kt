@@ -25,9 +25,13 @@ object LaunchServiceGuard {
   @Volatile
   private var navGesturesArmed: Boolean = false
 
+  @Volatile
+  private var appTimerArmed: Boolean = false
+
   fun isControlPanelArmed(): Boolean = controlPanelArmed
   fun isDynamicIslandArmed(): Boolean = dynamicIslandArmed
   fun isNavGesturesArmed(): Boolean = navGesturesArmed
+  fun isAppTimerArmed(): Boolean = appTimerArmed
 
   fun armControlPanel(enabled: Boolean) {
     controlPanelArmed = enabled
@@ -41,10 +45,15 @@ object LaunchServiceGuard {
     navGesturesArmed = enabled
   }
 
+  fun armAppTimer(enabled: Boolean) {
+    appTimerArmed = enabled
+  }
+
   fun resetAll() {
     controlPanelArmed = false
     dynamicIslandArmed = false
     navGesturesArmed = false
+    appTimerArmed = false
   }
 }
 

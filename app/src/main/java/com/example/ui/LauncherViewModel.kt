@@ -167,6 +167,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _pinnedNotes = MutableStateFlow(listOf("", "", "", ""))
     val pinnedNotes: StateFlow<List<String>> = _pinnedNotes.asStateFlow()
 
+    private val _extras = MutableStateFlow(com.example.data.LauncherExtrasState())
+    val extras: StateFlow<com.example.data.LauncherExtrasState> = _extras.asStateFlow()
+
     private val _editingWidgetId = MutableStateFlow<Long?>(null)
     val editingWidgetId: StateFlow<Long?> = _editingWidgetId.asStateFlow()
 
@@ -371,6 +374,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     store.pinnedNotesFlow
                         .catch { recordStartupFailure("pinnedNotesFlow", it) }
                         .collect { _pinnedNotes.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.extrasFlow
+                        .catch { recordStartupFailure("extrasFlow", it) }
+                        .collect { _extras.value = it }
                 }
                 // Wait briefly for initial settings snapshot before loading icon pack
                 runCatching { _settings.value = store.settingsFlow.first() }
@@ -704,24 +712,50 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         })
         out.add("MOBILE / SIM" to when {
             !st.hasSim -> "NO SIM · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
-            st.mobileServiceState == "SOS" -> "SOS · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
-            st.mobileServiceState == "NO SERVICE" -> "NO SERVICE · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
-            st.mobileConnected -> "${st.mobileNetworkType ?: "DATA"} · LVL ${st.mobileSignalLevel ?: "?"}/4 · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
-            else -> "OFF/IDLE · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
+            st.mobileServiceState == "SOS" -> "SOS · ${st.carrierName ?: "—"} · DATA: ${when (st.mobileDataEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }}"
+            st.mobileServiceState == "NO SERVICE" -> "NO SERVICE · ${st.carrierName ?: "—"} · DATA: ${when (st.mobileDataEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }}"
+            st.mobileConnected -> "${st.mobileNetworkType ?: "DATA"} · LVL ${st.mobileSignalLevel ?: "?"}/4 · ${st.carrierName ?: "—"} · DATA: ${when (st.mobileDataEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }}"
+            else -> "DATA: ${when (st.mobileDataEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }} · ${st.carrierName ?: "—"} · PHONE PERM: ${if (st.hasReadPhoneState) "GRANTED" else "MISSING"}"
         })
         out.add("AIRPLANE MODE" to when (st.airplaneModeOn) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
-        out.add("DND" to "${when (st.dndEnabled) { true -> "ACTIVE"; false -> "OFF"; null -> "UNKNOWN" }} · POLICY: ${if (st.hasDndPolicy) "GRANTED" else "MISSING"}")
+        out.add("DND FILTER" to "${SystemControlHelper.dndFilterLabel(st.dndFilterRaw)} (raw=${st.dndFilterRaw ?: "null"}) · ACTIVE=${when (st.dndEnabled) { true -> "YES"; false -> "NO"; null -> "UNKNOWN" }} · POLICY: ${if (st.hasDndPolicy) "GRANTED" else "MISSING"}")
         out.add("LOCATION" to "${when (st.locationEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" }} · PERM: ${if (st.hasLocationPermission) "GRANTED" else "MISSING"}")
         out.add("HOTSPOT" to when (st.hotspotEnabled) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
         out.add("VPN" to when (st.vpnActive) { true -> "ACTIVE"; false -> "OFF"; null -> "UNKNOWN" })
-        out.add("NEXT ALARM" to (st.nextAlarmText ?: "NONE"))
+        out.add("NEXT ALARM" to (st.nextAlarmText?.let { "$it (${st.nextAlarmPackage ?: "unknown pkg"})" } ?: "NONE"))
         out.add("ROTATION LOCK" to "${when (st.rotationLocked) { true -> "LOCKED"; false -> "AUTO-ROTATE"; null -> "UNKNOWN" }} · WRITE_SETTINGS: ${if (st.hasWriteSettings) "GRANTED" else "MISSING"}")
         out.add("BATTERY SAVER" to when (st.batterySaverOn) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
         out.add("TORCH" to when (st.torchOn) { true -> "ON"; false -> "OFF"; null -> "UNKNOWN" })
-        out.add("RINGER" to (st.ringerLabel?.uppercase() ?: "UNKNOWN"))
+        out.add("RINGER MODE" to "${st.ringerLabel?.uppercase() ?: "UNKNOWN"} (raw=${st.ringerMode ?: "null"})")
         out.add("BRIGHTNESS" to (st.brightnessFraction?.let { "${(it * 100).toInt()}%" } ?: "UNKNOWN"))
         out.add("VOLUME" to (st.volumeFraction?.let { "${(it * 100).toInt()}%" } ?: "UNKNOWN"))
-        out.add("WRITE_SECURE_SETTINGS" to if (st.hasWriteSecureSettings) "GRANTED (DIRECT TOGGLES)" else "MISSING (PANEL MODE)")
+        val a11yToggleStatus = com.example.services.AccessibilityToggleController.getAccessStatus(context)
+        val restrictedState = com.example.services.AccessibilityToggleController.readRestrictedSettingsState(context)
+        val openMethod = com.example.services.AccessibilityToggleController.getLastWorkingMethod(context)?.displayLabel ?: "NONE YET"
+        val tilesFound = com.example.services.AccessibilityToggleController.getLastTilesFound(context)
+        val lastToggleResult = com.example.services.AccessibilityToggleController.getLastResult(context)
+        out.add("DIRECT TOGGLES" to if (settings.value.directTogglesEnabled) "ON" else "OFF")
+        out.add("A11Y TOGGLE STATUS" to a11yToggleStatus.label.uppercase())
+        out.add("RESTRICTED SETTINGS" to restrictedState)
+        out.add("OPEN METHOD USED" to openMethod)
+        out.add("TILES FOUND" to if (tilesFound.isEmpty()) "NONE YET" else tilesFound.joinToString(", "))
+        out.add("LAST TOGGLE RESULT" to lastToggleResult)
+        val s = settings.value
+        val ex = extras.value
+        val stackCount = ex.stackWidgetTypesCsv.count { (_, csv) -> csv.isNotBlank() }
+        val swipeIconCount = ex.appConfigs.values.count {
+            it.swipeUpAction != com.example.data.IconGestureAction.NONE || it.swipeDownAction != com.example.data.IconGestureAction.NONE
+        }
+        val activeTimersCount = ex.appConfigs.values.count { it.dailyTimerMinutes > 0 }
+        val calPerm = com.example.services.CalendarHelper.hasReadCalendar(context)
+        val usagePerm = PermissionHelper.hasUsageAccess(context)
+        out.add("HOME EXTRAS" to "SCROLL=${s.scrollableWidgetsEnabled} OVERLAP=${s.overlappingWidgetsEnabled} STACK=${s.stackWidgetsEnabled} (stacked=$stackCount, autoRot=${s.stackAutoRotateEnabled}, vert=${s.stackVerticalSwipeEnabled}) INF=${s.infinitePageScrollEnabled} PARALLAX=${s.wallpaperParallaxEnabled}")
+        out.add("FOLDER / LABELS" to "FOLDER=${s.folderStyle.name} OUTLINE=${s.homeLabelOutlineEnabled} LINES=${s.homeLabelMaxLines} PIN=${if (s.layoutLockPinHash != null) "SET" else "OFF"}")
+        out.add("DYNAMIC ICONS" to "CAL=${s.dynamicCalendarIconEnabled} CLK=${s.dynamicClockIconEnabled} SWIPE_HOME=${s.iconSwipeGesturesEnabled} SWIPE_DOCK=${s.dockSwipeActionsEnabled} (configured=$swipeIconCount)")
+        out.add("DRAWER EXTRAS" to "CAT=${s.drawerCategoriesEnabled} REC=${s.drawerRecentRowEnabled} SUG=${s.drawerSuggestedRowEnabled} NEW=${s.drawerRecentlyInstalledEnabled} FAV=${s.drawerFavoritesRowEnabled} PAGE=${s.drawerPagingMode.name} BLUR=${s.drawerBlurOnOpenEnabled}")
+        out.add("SEARCH / GESTURES" to "VOICE=${s.voiceSearchEnabled} CLIP=${s.clipboardSuggestionsEnabled} RECS=${s.recentSearchesEnabled} SHORTCUTS=${s.searchShortcutsEnabled} VOL=${s.volumeKeyShortcutsEnabled} SHAKE=${s.shakeShortcutEnabled} DOCK2X=${s.dockDoubleTapAction.name}")
+        out.add("FEED & SMART" to "FEED=${s.feedPageEnabled} FEED_CAL=${s.feedCalendarEnabled} (READ_CAL=${if (calPerm) "GRANTED" else "MISSING"}) (${ex.feedTasks.size} tasks, ${ex.rssFeedUrls.size} rss) WB=${s.wellbeingSummaryEnabled} TIMERS=${s.appTimersEnabled} (count=$activeTimersCount, USAGE=${if (usagePerm) "GRANTED" else "MISSING"}) FOCUS=${s.focusModeEnabled} THEME=${s.autoThemeSchedule.name} BATT_AWARE=${s.batteryAwareModeEnabled}@${s.batteryAwareThresholdPct}%")
+        out.add("CUSTOM & BACKUP" to "MAT_YOU=${s.materialYouEnabled} FONT=${if (s.customFontPath != null) "CUSTOM" else "DEFAULT"} SCALE=${"%.2f".format(s.globalFontScaleMultiplier)}x TRANS=${s.appTransitionStyle.name} LAND=${s.landscapeSeparateGridEnabled} PRESETS=${ex.layoutPresets.size} LOCAL_BK=${if (s.localBackupTreeUri != null) "SET" else "OFF"} AUTO_H=${s.autoBackupIntervalHours} LAST_BK=${s.lastAutoBackupStatus} REVOKED=${s.autoBackupPermissionRevoked}")
         perms.forEach { p ->
             out.add("PERM: ${p.kind.title.uppercase()}" to if (p.granted) "GRANTED" else "MISSING")
         }
@@ -1133,6 +1167,79 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun deletePageAt(pageToDelete: Int) {
+        viewModelScope.launch {
+            val count = settings.value.pageCount.coerceAtLeast(1)
+            if (count <= 1 || pageToDelete !in 0 until count) return@launch
+            homeItems.value.filter { !it.isDock }.forEach { item ->
+                when {
+                    item.page == pageToDelete -> repository.removeHomeItem(item.id)
+                    item.page > pageToDelete -> repository.moveHomeItem(item.id, item.page - 1, item.row, item.col, false, item.dockSlot)
+                }
+            }
+            widgets.value.forEach { w ->
+                when {
+                    w.page == pageToDelete -> repository.deleteWidget(w.id)
+                    w.page > pageToDelete -> repository.updateWidgetBounds(w.id, w.page - 1, w.row, w.col, w.colSpan, w.rowSpan)
+                }
+            }
+            val nextCount = (count - 1).coerceAtLeast(1)
+            settingsStore.update { it.copy(pageCount = nextCount) }
+            updateExtras { ex ->
+                val newCols = ex.perPageGridCols.entries
+                    .filter { it.key != pageToDelete }
+                    .associate { (k, v) -> (if (k > pageToDelete) k - 1 else k) to v }
+                val newBgs = ex.perPageBgHex.entries
+                    .filter { it.key != pageToDelete }
+                    .associate { (k, v) -> (if (k > pageToDelete) k - 1 else k) to v }
+                ex.copy(perPageGridCols = newCols, perPageBgHex = newBgs)
+            }
+            if (_currentPage.value >= nextCount) _currentPage.value = nextCount - 1
+        }
+    }
+
+    fun swapPages(pageA: Int, pageB: Int) {
+        viewModelScope.launch {
+            val count = settings.value.pageCount.coerceAtLeast(1)
+            if (pageA == pageB || pageA !in 0 until count || pageB !in 0 until count) return@launch
+            homeItems.value.filter { !it.isDock && (it.page == pageA || it.page == pageB) }.forEach { item ->
+                val newPage = if (item.page == pageA) pageB else pageA
+                repository.moveHomeItem(item.id, newPage, item.row, item.col, false, item.dockSlot)
+            }
+            widgets.value.filter { it.page == pageA || it.page == pageB }.forEach { w ->
+                val newPage = if (w.page == pageA) pageB else pageA
+                repository.updateWidgetBounds(w.id, newPage, w.row, w.col, w.colSpan, w.rowSpan)
+            }
+            updateExtras { ex ->
+                val cols = ex.perPageGridCols.toMutableMap()
+                val colA = cols[pageA]; val colB = cols[pageB]
+                if (colB != null) cols[pageA] = colB else cols.remove(pageA)
+                if (colA != null) cols[pageB] = colA else cols.remove(pageB)
+                val bgs = ex.perPageBgHex.toMutableMap()
+                val bgA = bgs[pageA]; val bgB = bgs[pageB]
+                if (bgB != null) bgs[pageA] = bgB else bgs.remove(pageA)
+                if (bgA != null) bgs[pageB] = bgA else bgs.remove(pageB)
+                ex.copy(perPageGridCols = cols, perPageBgHex = bgs)
+            }
+        }
+    }
+
+    fun updateAppExtra(appKey: String, transform: (com.example.data.AppExtraConfig) -> com.example.data.AppExtraConfig) {
+        updateExtras { ex ->
+            val current = ex.appConfigs[appKey] ?: com.example.data.AppExtraConfig()
+            ex.copy(appConfigs = ex.appConfigs + (appKey to transform(current)))
+        }
+    }
+
+    fun recordRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        updateExtras { ex ->
+            val next = (listOf(clean) + ex.recentSearches.filterNot { it.equals(clean, true) }).take(10)
+            ex.copy(recentSearches = next)
+        }
+    }
+
     fun addBuiltInWidget(type: BuiltInWidgetType, colSpan: Int? = null, rowSpan: Int? = null, closeSheet: Boolean = true) {
         viewModelScope.launch {
             val s = settings.value
@@ -1503,6 +1610,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         s.copy(swipeDownAction = action, gestureMapJson = serializeGestureMap(next))
     }
 
+    fun updateExtras(transform: (com.example.data.LauncherExtrasState) -> com.example.data.LauncherExtrasState) {
+        val next = transform(_extras.value)
+        _extras.value = next
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.saveExtras(next)
+        }
+    }
+
+    fun exportBackupSnapshotSync(): String {
+        val snap = com.example.data.DatabaseSnapshot(
+            homeItems = homeItems.value,
+            folders = folders.value,
+            widgets = widgets.value,
+            controlTiles = controlTiles.value,
+            hiddenApps = hiddenAppKeys.value.toList(),
+            iconOverrides = iconOverrides.value.map { (k, v) -> com.example.data.IconOverrideEntity(k, v) }
+        )
+        return BackupManager.exportFullBackup(
+            settings = settings.value,
+            snapshot = snap,
+            widgetConfigs = widgetConfigs.value,
+            widgetPresets = widgetPresets.value,
+            themePresets = customThemePresets.value,
+            pinnedNotes = pinnedNotes.value,
+            extras = extras.value
+        )
+    }
+
     suspend fun buildBackupJson(): String =
         BackupManager.exportFullBackup(
             settings = settings.value,
@@ -1510,7 +1645,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             widgetConfigs = widgetConfigs.value,
             widgetPresets = widgetPresets.value,
             themePresets = customThemePresets.value,
-            pinnedNotes = pinnedNotes.value
+            pinnedNotes = pinnedNotes.value,
+            extras = extras.value
         )
 
     fun buildThemeJson(): String = BackupManager.exportThemeOnly(settings.value)
@@ -1525,6 +1661,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 parsed.widgetPresets?.let { settingsStore.saveWidgetPresets(it) }
                 parsed.themePresets?.let { settingsStore.saveThemePresets(it) }
                 parsed.pinnedNotes?.let { settingsStore.savePinnedNotes(it) }
+                parsed.extras?.let {
+                    _extras.value = it
+                    settingsStore.saveExtras(it)
+                }
                 showMessage(if (parsed.snapshot != null) "Full setup restored" else "Theme imported")
             }.onFailure {
                 showMessage("Invalid backup file")

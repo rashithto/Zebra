@@ -23,6 +23,7 @@ class SettingsStore(private val context: Context) {
         val THEME_PRESETS_JSON = stringPreferencesKey("theme_presets_json")
         val PROFILES_JSON = stringPreferencesKey("layout_profiles_json")
         val PINNED_NOTES_JSON = stringPreferencesKey("pinned_notes_json")
+        val EXTRAS_JSON = stringPreferencesKey("launcher_extras_json_v1")
     }
 
     private val safeData: Flow<Preferences> = context.launchDataStore.data
@@ -51,6 +52,10 @@ class SettingsStore(private val context: Context) {
     val pinnedNotesFlow: Flow<List<String>> = safeData.map { p ->
         val list = deserializeStringList(p[Keys.PINNED_NOTES_JSON].orEmpty())
         if (list.isEmpty()) listOf("", "", "", "") else list
+    }
+
+    val extrasFlow: Flow<LauncherExtrasState> = safeData.map { p ->
+        LauncherExtrasState.fromJsonString(p[Keys.EXTRAS_JSON])
     }
 
     suspend fun update(transform: (LauncherSettings) -> LauncherSettings) {
@@ -89,6 +94,12 @@ class SettingsStore(private val context: Context) {
     suspend fun savePinnedNotes(list: List<String>) {
         runCatching {
             context.launchDataStore.edit { p -> p[Keys.PINNED_NOTES_JSON] = serializeStringList(list) }
+        }
+    }
+
+    suspend fun saveExtras(extras: LauncherExtrasState) {
+        runCatching {
+            context.launchDataStore.edit { p -> p[Keys.EXTRAS_JSON] = extras.toJsonString() }
         }
     }
 
@@ -135,6 +146,19 @@ class SettingsStore(private val context: Context) {
             put("showGesturePill", s.showGesturePill)
             put("showHomeSearchPill", s.showHomeSearchPill)
             put("showTopStatusLine", s.showTopStatusLine)
+            put("statusShowAlarm", s.statusShowAlarm)
+            put("statusShowRinger", s.statusShowRinger)
+            put("statusShowDnd", s.statusShowDnd)
+            put("statusShowWifi", s.statusShowWifi)
+            put("statusShowMobile", s.statusShowMobile)
+            put("statusShowBluetooth", s.statusShowBluetooth)
+            put("statusShowAirplane", s.statusShowAirplane)
+            put("statusShowLocation", s.statusShowLocation)
+            put("statusShowHotspot", s.statusShowHotspot)
+            put("statusShowVpn", s.statusShowVpn)
+            put("statusShowRotationLock", s.statusShowRotationLock)
+            put("statusShowBatterySaver", s.statusShowBatterySaver)
+            put("statusShowBattery", s.statusShowBattery)
             put("textStatusShowDate", s.textStatusShowDate)
             put("textStatusShowWeather", s.textStatusShowWeather)
             put("textStatusShowEvent", s.textStatusShowEvent)
@@ -214,6 +238,66 @@ class SettingsStore(private val context: Context) {
             put("widgetDefaultBgStyle", s.widgetDefaultBgStyle.name)
             put("widgetTransparency", s.widgetTransparency.toDouble())
             put("globalWidgetStyleJson", s.globalWidgetStyleJson)
+            put("scrollableWidgetsEnabled", s.scrollableWidgetsEnabled)
+            put("overlappingWidgetsEnabled", s.overlappingWidgetsEnabled)
+            put("stackWidgetsEnabled", s.stackWidgetsEnabled)
+            put("stackAutoRotateEnabled", s.stackAutoRotateEnabled)
+            put("stackVerticalSwipeEnabled", s.stackVerticalSwipeEnabled)
+            put("folderStyle", s.folderStyle.name)
+            s.homeLabelColorHex?.let { put("homeLabelColorHex", it) }
+            put("homeLabelOutlineEnabled", s.homeLabelOutlineEnabled)
+            put("homeLabelMaxLines", s.homeLabelMaxLines)
+            put("infinitePageScrollEnabled", s.infinitePageScrollEnabled)
+            put("wallpaperParallaxEnabled", s.wallpaperParallaxEnabled)
+            s.layoutLockPinHash?.let { put("layoutLockPinHash", it) }
+            put("iconSwipeGesturesEnabled", s.iconSwipeGesturesEnabled)
+            put("dynamicCalendarIconEnabled", s.dynamicCalendarIconEnabled)
+            put("dynamicClockIconEnabled", s.dynamicClockIconEnabled)
+            put("drawerCategoriesEnabled", s.drawerCategoriesEnabled)
+            put("drawerRecentRowEnabled", s.drawerRecentRowEnabled)
+            put("drawerSuggestedRowEnabled", s.drawerSuggestedRowEnabled)
+            put("drawerRecentlyInstalledEnabled", s.drawerRecentlyInstalledEnabled)
+            put("drawerFavoritesRowEnabled", s.drawerFavoritesRowEnabled)
+            put("drawerPagingMode", s.drawerPagingMode.name)
+            put("drawerBlurOnOpenEnabled", s.drawerBlurOnOpenEnabled)
+            put("drawerShowClearRecentsButton", s.drawerShowClearRecentsButton)
+            put("workPrivateBadgeTabEnabled", s.workPrivateBadgeTabEnabled)
+            put("dockSwipeActionsEnabled", s.dockSwipeActionsEnabled)
+            put("dockDoubleTapAction", s.dockDoubleTapAction.name)
+            put("volumeKeyShortcutsEnabled", s.volumeKeyShortcutsEnabled)
+            put("shakeShortcutEnabled", s.shakeShortcutEnabled)
+            put("voiceSearchEnabled", s.voiceSearchEnabled)
+            put("clipboardSuggestionsEnabled", s.clipboardSuggestionsEnabled)
+            put("recentSearchesEnabled", s.recentSearchesEnabled)
+            put("searchShortcutsEnabled", s.searchShortcutsEnabled)
+            put("feedPageEnabled", s.feedPageEnabled)
+            put("feedCalendarEnabled", s.feedCalendarEnabled)
+            put("wellbeingSummaryEnabled", s.wellbeingSummaryEnabled)
+            put("appTimersEnabled", s.appTimersEnabled)
+            put("focusModeEnabled", s.focusModeEnabled)
+            put("autoThemeSchedule", s.autoThemeSchedule.name)
+            put("autoThemeDarkStartHour", s.autoThemeDarkStartHour)
+            put("autoThemeLightStartHour", s.autoThemeLightStartHour)
+            put("nightDockTintEnabled", s.nightDockTintEnabled)
+            put("contextualSuggestionsEnabled", s.contextualSuggestionsEnabled)
+            put("batteryAwareModeEnabled", s.batteryAwareModeEnabled)
+            put("batteryAwareThresholdPct", s.batteryAwareThresholdPct)
+            s.customFontPath?.let { put("customFontPath", it) }
+            put("customFontWeight", s.customFontWeight)
+            put("globalFontScaleMultiplier", s.globalFontScaleMultiplier.toDouble())
+            s.customSurfaceHex?.let { put("customSurfaceHex", it) }
+            s.customTextHex?.let { put("customTextHex", it) }
+            put("materialYouEnabled", s.materialYouEnabled)
+            put("appTransitionStyle", s.appTransitionStyle.name)
+            put("landscapeColumns", s.landscapeColumns)
+            put("landscapeRows", s.landscapeRows)
+            put("landscapeSeparateGridEnabled", s.landscapeSeparateGridEnabled)
+            put("defaultLauncherCardEnabled", s.defaultLauncherCardEnabled)
+            s.localBackupTreeUri?.let { put("localBackupTreeUri", it) }
+            put("autoBackupIntervalHours", s.autoBackupIntervalHours)
+            put("lastAutoBackupMillis", s.lastAutoBackupMillis)
+            put("lastAutoBackupStatus", s.lastAutoBackupStatus)
+            put("autoBackupPermissionRevoked", s.autoBackupPermissionRevoked)
         }.toString()
 
         fun parseSettings(raw: String?): LauncherSettings {
@@ -262,6 +346,19 @@ class SettingsStore(private val context: Context) {
                     showGesturePill = o.optBoolean("showGesturePill", true),
                     showHomeSearchPill = o.optBoolean("showHomeSearchPill", true),
                     showTopStatusLine = o.optBoolean("showTopStatusLine", true),
+                    statusShowAlarm = o.optBoolean("statusShowAlarm", true),
+                    statusShowRinger = o.optBoolean("statusShowRinger", true),
+                    statusShowDnd = o.optBoolean("statusShowDnd", true),
+                    statusShowWifi = o.optBoolean("statusShowWifi", true),
+                    statusShowMobile = o.optBoolean("statusShowMobile", true),
+                    statusShowBluetooth = o.optBoolean("statusShowBluetooth", true),
+                    statusShowAirplane = o.optBoolean("statusShowAirplane", true),
+                    statusShowLocation = o.optBoolean("statusShowLocation", true),
+                    statusShowHotspot = o.optBoolean("statusShowHotspot", true),
+                    statusShowVpn = o.optBoolean("statusShowVpn", true),
+                    statusShowRotationLock = o.optBoolean("statusShowRotationLock", true),
+                    statusShowBatterySaver = o.optBoolean("statusShowBatterySaver", true),
+                    statusShowBattery = o.optBoolean("statusShowBattery", true),
                     textStatusShowDate = o.optBoolean("textStatusShowDate", true),
                     textStatusShowWeather = o.optBoolean("textStatusShowWeather", true),
                     textStatusShowEvent = o.optBoolean("textStatusShowEvent", true),
@@ -340,7 +437,67 @@ class SettingsStore(private val context: Context) {
                     weatherAutoLocation = o.optBoolean("weatherAutoLocation", false),
                     widgetDefaultBgStyle = enumOr(o.optString("widgetDefaultBgStyle"), WidgetBgStyle.TRANSPARENT),
                     widgetTransparency = o.optDouble("widgetTransparency", 0.62).toFloat().coerceIn(0f, 1f),
-                    globalWidgetStyleJson = o.optString("globalWidgetStyleJson", "")
+                    globalWidgetStyleJson = o.optString("globalWidgetStyleJson", ""),
+                    scrollableWidgetsEnabled = o.optBoolean("scrollableWidgetsEnabled", false),
+                    overlappingWidgetsEnabled = o.optBoolean("overlappingWidgetsEnabled", false),
+                    stackWidgetsEnabled = o.optBoolean("stackWidgetsEnabled", false),
+                    stackAutoRotateEnabled = o.optBoolean("stackAutoRotateEnabled", false),
+                    stackVerticalSwipeEnabled = o.optBoolean("stackVerticalSwipeEnabled", false),
+                    folderStyle = enumOr(o.optString("folderStyle"), FolderStyle.GRID),
+                    homeLabelColorHex = if (o.has("homeLabelColorHex") && !o.isNull("homeLabelColorHex")) o.optLong("homeLabelColorHex") else null,
+                    homeLabelOutlineEnabled = o.optBoolean("homeLabelOutlineEnabled", false),
+                    homeLabelMaxLines = o.optInt("homeLabelMaxLines", 1).coerceIn(1, 2),
+                    infinitePageScrollEnabled = o.optBoolean("infinitePageScrollEnabled", false),
+                    wallpaperParallaxEnabled = o.optBoolean("wallpaperParallaxEnabled", false),
+                    layoutLockPinHash = if (o.has("layoutLockPinHash") && !o.isNull("layoutLockPinHash")) o.optString("layoutLockPinHash").takeIf { it.isNotBlank() } else null,
+                    iconSwipeGesturesEnabled = o.optBoolean("iconSwipeGesturesEnabled", false),
+                    dynamicCalendarIconEnabled = o.optBoolean("dynamicCalendarIconEnabled", false),
+                    dynamicClockIconEnabled = o.optBoolean("dynamicClockIconEnabled", false),
+                    drawerCategoriesEnabled = o.optBoolean("drawerCategoriesEnabled", false),
+                    drawerRecentRowEnabled = o.optBoolean("drawerRecentRowEnabled", false),
+                    drawerSuggestedRowEnabled = o.optBoolean("drawerSuggestedRowEnabled", false),
+                    drawerRecentlyInstalledEnabled = o.optBoolean("drawerRecentlyInstalledEnabled", false),
+                    drawerFavoritesRowEnabled = o.optBoolean("drawerFavoritesRowEnabled", false),
+                    drawerPagingMode = enumOr(o.optString("drawerPagingMode"), DrawerPagingMode.VERTICAL),
+                    drawerBlurOnOpenEnabled = o.optBoolean("drawerBlurOnOpenEnabled", false),
+                    drawerShowClearRecentsButton = o.optBoolean("drawerShowClearRecentsButton", false),
+                    workPrivateBadgeTabEnabled = o.optBoolean("workPrivateBadgeTabEnabled", false),
+                    dockSwipeActionsEnabled = o.optBoolean("dockSwipeActionsEnabled", false),
+                    dockDoubleTapAction = enumOr(o.optString("dockDoubleTapAction"), GestureAction.NOTHING),
+                    volumeKeyShortcutsEnabled = o.optBoolean("volumeKeyShortcutsEnabled", false),
+                    shakeShortcutEnabled = o.optBoolean("shakeShortcutEnabled", false),
+                    voiceSearchEnabled = o.optBoolean("voiceSearchEnabled", false),
+                    clipboardSuggestionsEnabled = o.optBoolean("clipboardSuggestionsEnabled", false),
+                    recentSearchesEnabled = o.optBoolean("recentSearchesEnabled", false),
+                    searchShortcutsEnabled = o.optBoolean("searchShortcutsEnabled", false),
+                    feedPageEnabled = o.optBoolean("feedPageEnabled", false),
+                    feedCalendarEnabled = o.optBoolean("feedCalendarEnabled", false),
+                    wellbeingSummaryEnabled = o.optBoolean("wellbeingSummaryEnabled", false),
+                    appTimersEnabled = o.optBoolean("appTimersEnabled", false),
+                    focusModeEnabled = o.optBoolean("focusModeEnabled", false),
+                    autoThemeSchedule = enumOr(o.optString("autoThemeSchedule"), AutoThemeSchedule.OFF),
+                    autoThemeDarkStartHour = o.optInt("autoThemeDarkStartHour", 20).coerceIn(0, 23),
+                    autoThemeLightStartHour = o.optInt("autoThemeLightStartHour", 7).coerceIn(0, 23),
+                    nightDockTintEnabled = o.optBoolean("nightDockTintEnabled", false),
+                    contextualSuggestionsEnabled = o.optBoolean("contextualSuggestionsEnabled", false),
+                    batteryAwareModeEnabled = o.optBoolean("batteryAwareModeEnabled", false),
+                    batteryAwareThresholdPct = o.optInt("batteryAwareThresholdPct", 20).coerceIn(5, 50),
+                    customFontPath = if (o.has("customFontPath") && !o.isNull("customFontPath")) o.optString("customFontPath").takeIf { it.isNotBlank() } else null,
+                    customFontWeight = o.optInt("customFontWeight", 400).coerceIn(100, 900),
+                    globalFontScaleMultiplier = o.optDouble("globalFontScaleMultiplier", 1.0).toFloat().coerceIn(0.8f, 1.4f),
+                    customSurfaceHex = if (o.has("customSurfaceHex") && !o.isNull("customSurfaceHex")) o.optLong("customSurfaceHex") else null,
+                    customTextHex = if (o.has("customTextHex") && !o.isNull("customTextHex")) o.optLong("customTextHex") else null,
+                    materialYouEnabled = o.optBoolean("materialYouEnabled", false),
+                    appTransitionStyle = enumOr(o.optString("appTransitionStyle"), AppTransitionStyle.DEFAULT),
+                    landscapeColumns = o.optInt("landscapeColumns", 6).coerceIn(4, 9),
+                    landscapeRows = o.optInt("landscapeRows", 4).coerceIn(3, 6),
+                    landscapeSeparateGridEnabled = o.optBoolean("landscapeSeparateGridEnabled", false),
+                    defaultLauncherCardEnabled = o.optBoolean("defaultLauncherCardEnabled", false),
+                    localBackupTreeUri = if (o.has("localBackupTreeUri") && !o.isNull("localBackupTreeUri")) o.optString("localBackupTreeUri").takeIf { it.isNotBlank() } else null,
+                    autoBackupIntervalHours = o.optInt("autoBackupIntervalHours", 0).coerceIn(0, 168),
+                    lastAutoBackupMillis = o.optLong("lastAutoBackupMillis", 0L),
+                    lastAutoBackupStatus = o.optString("lastAutoBackupStatus", "Never"),
+                    autoBackupPermissionRevoked = o.optBoolean("autoBackupPermissionRevoked", false)
                 )
             }.getOrDefault(LauncherSettings())
         }

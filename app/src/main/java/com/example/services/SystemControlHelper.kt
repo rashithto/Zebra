@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -89,10 +90,31 @@ object SystemControlHelper {
         }
     }
 
-    fun readDndEnabledOrNull(context: Context): Boolean? = runCatching {
+    fun readDndFilterRawOrNull(context: Context): Int? = runCatching {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return null
-        nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        nm.currentInterruptionFilter
     }.getOrNull()
+
+    fun dndFilterLabel(filter: Int?): String = when (filter) {
+        NotificationManager.INTERRUPTION_FILTER_ALL -> "ALL (off)"
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY -> "PRIORITY"
+        NotificationManager.INTERRUPTION_FILTER_NONE -> "TOTAL SILENCE"
+        NotificationManager.INTERRUPTION_FILTER_ALARMS -> "ALARMS ONLY"
+        NotificationManager.INTERRUPTION_FILTER_UNKNOWN -> "UNKNOWN (0)"
+        null -> "UNKNOWN"
+        else -> "FILTER $filter"
+    }
+
+    internal fun parseDndEnabledFromFilter(filter: Int?): Boolean? = when (filter) {
+        NotificationManager.INTERRUPTION_FILTER_ALL -> false
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY,
+        NotificationManager.INTERRUPTION_FILTER_NONE,
+        NotificationManager.INTERRUPTION_FILTER_ALARMS -> true
+        else -> null // Never treat INTERRUPTION_FILTER_UNKNOWN (0) as DND ON!
+    }
+
+    fun readDndEnabledOrNull(context: Context): Boolean? =
+        parseDndEnabledFromFilter(readDndFilterRawOrNull(context))
 
     fun isDndEnabled(context: Context): Boolean = readDndEnabledOrNull(context) == true
 
@@ -204,54 +226,22 @@ object SystemControlHelper {
     }
 
     /**
-     * Optional one-tap direct toggle (requires WRITE_SECURE_SETTINGS granted via ADB/Shizuku).
-     * Checks permission first; returns false cleanly so the caller can fall back to Settings.Panel.
+     * Optional user-initiated direct toggle via AccessibilityService (HyperOS 3 / Android 16 tuned).
+     * Returns a ToggleExecutionResult cleanly without crashing or showing toasts.
      */
-    @Suppress("DEPRECATION")
-    @SuppressLint("MissingPermission")
-    fun tryDirectToggle(context: Context, target: String, current: LiveSystemState): Boolean {
-        if (!PermissionHelper.hasWriteSecureSettings(context)) {
-            Log.d(TAG, "tryDirectToggle($target): WRITE_SECURE_SETTINGS not granted")
-            return false
-        }
+    suspend fun tryDirectToggle(
+        context: Context,
+        target: String,
+        darkTheme: Boolean
+    ): ToggleExecutionResult {
         return try {
-            when (target) {
-                "airplane" -> {
-                    val next = if (current.airplaneModeOn == true) 0 else 1
-                    val ok = Settings.Global.putInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, next)
-                    // Broadcast requires system permission on modern Android; catch cleanly if blocked.
-                    runCatching {
-                        context.sendBroadcast(
-                            Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED).putExtra("state", next == 1)
-                        )
-                    }.onFailure { Log.d(TAG, "airplane broadcast blocked: ${it.message}") }
-                    ok
-                }
-                "data" -> {
-                    val next = if (current.mobileDataEnabled == true) 0 else 1
-                    Settings.Global.putInt(context.contentResolver, "mobile_data", next)
-                }
-                "wifi" -> {
-                    val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                        ?: return false
-                    val next = current.wifiConnected.not() && (current.wifiEnabled != true)
-                    wm.setWifiEnabled(next)
-                }
-                "bluetooth" -> {
-                    if (!PermissionHelper.hasBluetooth(context)) return false
-                    val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-                        ?: return false
-                    val adapter = bm.adapter ?: return false
-                    if (adapter.isEnabled) adapter.disable() else adapter.enable()
-                }
-                else -> false
-            }
+            AccessibilityToggleController.executeToggle(context, target, darkTheme)
         } catch (e: SecurityException) {
             Log.d(TAG, "tryDirectToggle($target) SecurityException: ${e.message}")
-            false
+            ToggleExecutionResult(false, null, emptyList(), "SecurityException: ${e.message ?: "denied"}")
         } catch (e: Exception) {
             Log.d(TAG, "tryDirectToggle($target) failed: ${e.message}")
-            false
+            ToggleExecutionResult(false, null, emptyList(), e.javaClass.simpleName)
         }
     }
 
@@ -273,31 +263,37 @@ object SystemControlHelper {
     }
 
     /**
-     * Opens the bottom-sheet Settings.Panel over the current app where Android provides one,
-     * falling back cleanly to the matching full Settings page. Zero toasts.
+     * Opens the matching dedicated system Settings screen for each independent tile.
+     * Wi-Fi and Mobile Data are NEVER combined. Zero toasts (Log.d only).
      */
     fun openSystemPanel(context: Context, target: String) {
         val candidates: List<Intent> = when (target) {
-            "wifi", "data" -> buildList {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    add(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
-                }
-                add(Intent(if (target == "wifi") Settings.ACTION_WIFI_SETTINGS else Settings.ACTION_DATA_ROAMING_SETTINGS))
-                add(Intent(Settings.ACTION_SETTINGS))
-            }
+            "wifi" -> listOf(
+                Intent(Settings.ACTION_WIFI_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
+            "data" -> listOf(
+                Intent(Settings.ACTION_DATA_USAGE_SETTINGS),
+                Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+                Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
+            "hotspot" -> listOf(
+                Intent().apply {
+                    component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+                },
+                Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
             "bluetooth" -> listOf(
                 Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
                 Intent(Settings.ACTION_SETTINGS)
             )
-            "airplane" -> buildList {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    // Android SDK does not define Settings.Panel.ACTION_WIRELESS; try it safely then fall back.
-                    add(Intent("android.settings.panel.action.WIRELESS"))
-                }
-                add(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS))
-                add(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-                add(Intent(Settings.ACTION_SETTINGS))
-            }
+            "airplane" -> listOf(
+                Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS),
+                Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
             "location" -> listOf(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), Intent(Settings.ACTION_SETTINGS))
             "battery_saver" -> listOf(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), Intent(Settings.ACTION_SETTINGS))
             "hyperos_autostart" -> listOf(
@@ -338,7 +334,19 @@ object SystemControlHelper {
         val candidates: List<Intent> = when (target) {
             "wifi" -> listOf(Intent(Settings.ACTION_WIFI_SETTINGS), Intent(Settings.ACTION_SETTINGS))
             "bluetooth" -> listOf(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), Intent(Settings.ACTION_SETTINGS))
-            "data" -> listOf(Intent(Settings.ACTION_DATA_ROAMING_SETTINGS), Intent(Settings.ACTION_WIRELESS_SETTINGS), Intent(Settings.ACTION_SETTINGS))
+            "data" -> listOf(
+                Intent(Settings.ACTION_DATA_USAGE_SETTINGS),
+                Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+                Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
+            "hotspot" -> listOf(
+                Intent().apply {
+                    component = ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+                },
+                Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
             "airplane" -> listOf(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), Intent(Settings.ACTION_WIRELESS_SETTINGS), Intent(Settings.ACTION_SETTINGS))
             "dnd" -> listOf(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS), Intent(Settings.ACTION_SOUND_SETTINGS), Intent(Settings.ACTION_SETTINGS))
             "rotation", "brightness", "dark" -> listOf(Intent(Settings.ACTION_DISPLAY_SETTINGS), Intent(Settings.ACTION_SETTINGS))

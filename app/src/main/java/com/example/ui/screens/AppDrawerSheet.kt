@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -15,6 +19,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -38,6 +47,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -50,11 +60,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.Visibility
@@ -86,15 +100,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AppCategory
 import com.example.data.AppInfo
 import com.example.data.ContactResult
 import com.example.data.DrawerBackgroundStyle
 import com.example.data.DrawerLayout
+import com.example.data.DrawerPagingMode
 import com.example.data.DrawerRailSide
 import com.example.data.DrawerSort
+import com.example.data.LauncherExtrasState
 import com.example.data.LauncherSettings
 import com.example.data.SearchBarPosition
+import com.example.services.AppCategoryHelper
+import com.example.services.ClipboardSuggestionHelper
 import com.example.services.PermissionHelper
+import com.example.services.SearchShortcutParser
+import com.example.services.SmartSuggestionsHelper
 import com.example.services.SystemControlHelper
 import com.example.ui.components.DotGridBackground
 import com.example.ui.components.DotMatrixText
@@ -134,7 +155,13 @@ fun AppDrawerSheet(
     onRequestHiddenUnlock: () -> Unit,
     onExitHiddenMode: () -> Unit,
     onOpenHiddenManage: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    extras: LauncherExtrasState = LauncherExtrasState(),
+    isCharging: Boolean = false,
+    onRecordSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
+    onOpenClockScreen: () -> Unit = {},
+    onClearRecentsRequested: () -> Unit = {}
 ) {
     val palette = LaunchTokens.palette
     val context = LocalContext.current
@@ -149,8 +176,61 @@ fun AppDrawerSheet(
         if (granted && searchQuery.isNotBlank()) onSearchChange(searchQuery)
     }
 
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        val spoken = matches?.firstOrNull()?.trim()
+        if (!spoken.isNullOrBlank()) {
+            onSearchChange(spoken)
+            if (settings.recentSearchesEnabled) onRecordSearch(spoken)
+        }
+    }
+
+    var selectedCategory by remember { mutableStateOf("ALL") }
+    val categoryTabs = remember(settings.drawerCategoriesEnabled, settings.workPrivateBadgeTabEnabled, extras.customCategories) {
+        buildList {
+            if (settings.drawerCategoriesEnabled) {
+                add("ALL" to "All")
+                add(AppCategory.SOCIAL.name to "Social")
+                add(AppCategory.GAMES.name to "Games")
+                add(AppCategory.TOOLS.name to "Tools")
+                add(AppCategory.MEDIA.name to "Media")
+                add(AppCategory.SHOPPING.name to "Shopping")
+                extras.customCategories.forEach { custom ->
+                    if (custom.isNotBlank()) add("CUSTOM:$custom" to custom)
+                }
+            }
+            if (settings.workPrivateBadgeTabEnabled) {
+                if (isEmpty()) add("ALL" to "All")
+                add(AppCategory.WORK.name to "Work")
+            }
+        }
+    }
+
     // Receive pre-filtered & pre-sorted list directly from ViewModel (computed on Dispatchers.Default)
-    val filteredApps = allApps
+    // Apply optional Focus Mode, Hidden-from-Search, and Category filtering strictly when enabled.
+    val filteredApps = remember(
+        allApps, searchQuery, selectedCategory, settings.focusModeEnabled,
+        settings.drawerCategoriesEnabled, settings.workPrivateBadgeTabEnabled, extras
+    ) {
+        allApps.filter { app ->
+            val cfg = extras.appConfigs[app.key]
+            if (settings.focusModeEnabled && app.key in extras.focusModeHiddenApps) return@filter false
+            if (searchQuery.isNotBlank() && cfg?.hiddenFromSearch == true) return@filter false
+            if ((settings.drawerCategoriesEnabled || settings.workPrivateBadgeTabEnabled) &&
+                searchQuery.isBlank() && selectedCategory != "ALL"
+            ) {
+                if (selectedCategory.startsWith("CUSTOM:")) {
+                    val target = selectedCategory.removePrefix("CUSTOM:")
+                    return@filter cfg?.customCategory.equals(target, ignoreCase = true)
+                }
+                val cat = AppCategoryHelper.classify(app, cfg?.customCategory)
+                return@filter cat.name == selectedCategory
+            }
+            true
+        }
+    }
 
     val letterIndexMap = remember(filteredApps) {
         val map = mutableMapOf<String, Int>()
@@ -158,6 +238,35 @@ fun AppDrawerSheet(
             map.putIfAbsent(app.indexLetter, idx)
         }
         map
+    }
+
+    val favoriteApps = remember(allApps, extras.appConfigs, settings.drawerFavoritesRowEnabled) {
+        if (!settings.drawerFavoritesRowEnabled) emptyList()
+        else allApps.filter { extras.appConfigs[it.key]?.isFavorite == true }.take(6)
+    }
+    val recentApps = remember(allApps, settings.drawerRecentRowEnabled) {
+        if (!settings.drawerRecentRowEnabled) emptyList()
+        else allApps.sortedByDescending { it.usageTimeMs }.take(5)
+    }
+    val suggestedApps = remember(allApps, settings.drawerSuggestedRowEnabled) {
+        if (!settings.drawerSuggestedRowEnabled) emptyList()
+        else SmartSuggestionsHelper.suggestedApps(allApps, maxCount = 5)
+    }
+    val newlyInstalledApps = remember(allApps, settings.drawerRecentlyInstalledEnabled) {
+        if (!settings.drawerRecentlyInstalledEnabled) emptyList()
+        else allApps.sortedByDescending { it.installTimeMs }.take(5)
+    }
+    val contextualSuggestion = remember(settings.contextualSuggestionsEnabled, isCharging) {
+        if (settings.contextualSuggestionsEnabled) SmartSuggestionsHelper.evaluateContext(context, isCharging) else null
+    }
+    val clipboardSuggestion = remember(settings.clipboardSuggestionsEnabled, searchQuery) {
+        if (settings.clipboardSuggestionsEnabled && searchQuery.isEmpty()) ClipboardSuggestionHelper.read(context) else null
+    }
+    val unitConversion = remember(settings.searchShortcutsEnabled, searchQuery) {
+        if (settings.searchShortcutsEnabled && searchQuery.isNotBlank()) SearchShortcutParser.convertUnits(searchQuery) else null
+    }
+    val searchShortcutAction = remember(settings.searchShortcutsEnabled, searchQuery) {
+        if (settings.searchShortcutsEnabled && searchQuery.isNotBlank()) SearchShortcutParser.parseSiteShortcut(searchQuery) else null
     }
 
     val gridState = rememberLazyGridState()
@@ -169,8 +278,8 @@ fun AppDrawerSheet(
         palette.background
     } else when (settings.drawerBackgroundStyle) {
         DrawerBackgroundStyle.SOLID -> palette.background
-        DrawerBackgroundStyle.BLUR -> palette.background.copy(alpha = 0.96f)
-        DrawerBackgroundStyle.TRANSPARENT -> palette.background.copy(alpha = 0.92f)
+        DrawerBackgroundStyle.BLUR -> palette.background.copy(alpha = if (settings.drawerBlurOnOpenEnabled) 0.88f else 0.96f)
+        DrawerBackgroundStyle.TRANSPARENT -> palette.background.copy(alpha = 0.88f)
     }
     val badgeColor = remember(settings.notificationBadgeColorHex, palette.badgeDefault) {
         settings.notificationBadgeColorHex?.let { androidx.compose.ui.graphics.Color(it) } ?: palette.badgeDefault
@@ -252,6 +361,14 @@ fun AppDrawerSheet(
                             )
                         }
                     }
+                    if (settings.drawerShowClearRecentsButton && !showHiddenMode) {
+                        IconButton(
+                            onClick = onClearRecentsRequested,
+                            modifier = Modifier.testTag("drawer_clear_recents_button")
+                        ) {
+                            Icon(Icons.Outlined.CleaningServices, contentDescription = "Reset search & recents", tint = palette.muted, modifier = Modifier.size(19.dp))
+                        }
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("close_drawer_button")
@@ -307,6 +424,37 @@ fun AppDrawerSheet(
                                     .fillMaxWidth()
                                     .testTag("drawer_search_input")
                             )
+                        }
+                        if (settings.searchShortcutsEnabled && searchQuery.isEmpty()) {
+                            IconButton(onClick = {
+                                val clip = ClipboardSuggestionHelper.read(context)
+                                if (clip != null) onSearchChange(clip.text)
+                            }) {
+                                Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste clipboard", tint = palette.muted, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = {
+                                runCatching {
+                                    context.startActivity(Intent("android.media.action.STILL_IMAGE_CAMERA").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            }) {
+                                Icon(Icons.Outlined.PhotoCamera, contentDescription = "Camera search", tint = palette.muted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (settings.voiceSearchEnabled && searchQuery.isEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Search apps or web")
+                                        }
+                                        voiceLauncher.launch(intent)
+                                    }
+                                },
+                                modifier = Modifier.testTag("drawer_voice_search")
+                            ) {
+                                Icon(Icons.Outlined.Mic, contentDescription = "Voice search", tint = palette.onSurface, modifier = Modifier.size(19.dp))
+                            }
                         }
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { onSearchChange("") }) {
@@ -372,6 +520,196 @@ fun AppDrawerSheet(
                             tint = if (settings.drawerLayout == DrawerLayout.LIST) palette.onSurface else palette.muted,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+
+            // Category tabs (Social, Games, Tools, Media, Shopping, Custom, Work) when enabled
+            if (categoryTabs.isNotEmpty() && searchQuery.isEmpty() && !showHiddenMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categoryTabs.forEach { (key, label) ->
+                        MonoPillChip(
+                            label = label,
+                            selected = selectedCategory == key,
+                            useAccent = selectedCategory == key,
+                            onClick = { selectedCategory = key }
+                        )
+                    }
+                }
+            }
+
+            // Clipboard suggestion pill
+            if (clipboardSuggestion != null) {
+                Surface(
+                    onClick = {
+                        if (clipboardSuggestion.isUrl) {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clipboardSuggestion.text)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        } else {
+                            onSearchChange(clipboardSuggestion.text)
+                            if (settings.recentSearchesEnabled) onRecordSearch(clipboardSuggestion.text)
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.elevated,
+                    border = BorderStroke(1.dp, palette.outline),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+                ) {
+                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.ContentPaste, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (clipboardSuggestion.isUrl) "Open copied link: ${clipboardSuggestion.text}" else "Search copied: ${clipboardSuggestion.text}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Contextual suggestion pill (headphones -> music, night charging -> clock)
+            if (contextualSuggestion != null) {
+                Surface(
+                    onClick = {
+                        when (contextualSuggestion.targetAction) {
+                            "CLOCK" -> onOpenClockScreen()
+                            "MUSIC" -> selectedCategory = AppCategory.MEDIA.name
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.card,
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(contextualSuggestion.title, style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                            Text(contextualSuggestion.subtitle, style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                        }
+                        Text("OPEN", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                    }
+                }
+            }
+
+            // Recent searches chips
+            if (settings.recentSearchesEnabled && searchQuery.isEmpty() && !showHiddenMode && extras.recentSearches.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    extras.recentSearches.take(6).forEach { q ->
+                        MonoPillChip(label = q, selected = false, onClick = { onSearchChange(q) })
+                    }
+                    MonoPillChip(label = "Clear", selected = false, onClick = onClearRecentSearches)
+                }
+            }
+
+            // Optional Favorites / Recents / Suggested / Recently Installed compact rows
+            if (searchQuery.isEmpty() && !showHiddenMode) {
+                val quickSections = listOfNotNull(
+                    favoriteApps.takeIf { it.isNotEmpty() }?.let { "FAVORITES" to it },
+                    suggestedApps.takeIf { it.isNotEmpty() }?.let { "SUGGESTED" to it },
+                    recentApps.takeIf { it.isNotEmpty() }?.let { "RECENT" to it },
+                    newlyInstalledApps.takeIf { it.isNotEmpty() }?.let { "NEW" to it }
+                )
+                quickSections.forEach { (title, list) ->
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.muted,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(list, key = { "${title}_${it.key}" }) { app ->
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(56.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .combinedClickable(
+                                            onClick = { onLaunchApp(app) },
+                                            onLongClick = { onLongPressApp(app) }
+                                        )
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    LaunchAppIcon(
+                                        bitmap = app.icon,
+                                        label = app.label,
+                                        size = 40.dp,
+                                        monochrome = settings.monochromeIcons,
+                                        monochromeGlyph = app.monochromeGlyph,
+                                        overrideCode = iconOverrides[app.key],
+                                        showNotificationBadge = false,
+                                        isWorkProfile = app.isWorkProfile,
+                                        iconShape = settings.iconShape
+                                    )
+                                    Text(
+                                        extras.appConfigs[app.key]?.customLabel ?: app.label,
+                                        fontSize = 10.sp,
+                                        color = palette.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live Unit Converter result card (when searchShortcutsEnabled)
+            AnimatedVisibility(visible = unitConversion != null) {
+                unitConversion?.let { conv ->
+                    FlatCard(
+                        cornerRadius = 18.dp,
+                        borderColor = palette.accent,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+                    ) {
+                        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Calculate, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(conv, style = MaterialTheme.typography.labelLarge, color = palette.onSurface)
+                        }
+                    }
+                }
+            }
+
+            // Site search shortcut chip (g / yt / ddg / w / m)
+            AnimatedVisibility(visible = searchShortcutAction != null) {
+                searchShortcutAction?.let { act ->
+                    Surface(
+                        onClick = {
+                            if (settings.recentSearchesEnabled) onRecordSearch(searchQuery)
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(act.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.inverseSurface,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+                    ) {
+                        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.TravelExplore, contentDescription = null, tint = palette.onInverseSurface, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(act.label, style = MaterialTheme.typography.labelMedium, color = palette.onInverseSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -488,6 +826,80 @@ fun AppDrawerSheet(
                                 selected = true,
                                 onClick = { SystemControlHelper.openWebSearch(context, searchQuery) }
                             )
+                        }
+                    }
+                } else if (settings.drawerPagingMode == DrawerPagingMode.HORIZONTAL && settings.drawerLayout == DrawerLayout.GRID) {
+                    val cols = settings.drawerColumns.coerceIn(3, 6)
+                    val perPage = cols * 5
+                    val pages = remember(filteredApps, perPage) { filteredApps.chunked(perPage).ifEmpty { listOf(emptyList()) } }
+                    val hPagerState = rememberPagerState(pageCount = { pages.size })
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        HorizontalPager(
+                            state = hPagerState,
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) { pageIdx ->
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(cols),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(pages[pageIdx], key = { it.key }) { app ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .height(84.dp)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .combinedClickable(
+                                                onClick = { onLaunchApp(app) },
+                                                onLongClick = { onLongPressApp(app) }
+                                            )
+                                            .padding(vertical = 4.dp)
+                                    ) {
+                                        LaunchAppIcon(
+                                            bitmap = app.icon,
+                                            label = app.label,
+                                            size = settings.iconSizeDp.coerceIn(44, 62).dp,
+                                            monochrome = settings.monochromeIcons,
+                                            monochromeGlyph = app.monochromeGlyph,
+                                            overrideCode = iconOverrides[app.key],
+                                            notificationCount = notificationCounts[app.packageName] ?: 0,
+                                            showNotificationBadge = settings.showNotificationDots,
+                                            isWorkProfile = app.isWorkProfile,
+                                            iconShape = settings.iconShape,
+                                            badgeStyle = settings.notificationBadgeStyle,
+                                            badgeColor = badgeColor
+                                        )
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(
+                                            text = extras.appConfigs[app.key]?.customLabel ?: app.label,
+                                            fontFamily = settings.labelFont.toFontFamily(),
+                                            fontSize = settings.labelSizeSp.coerceIn(9, 15).sp,
+                                            color = palette.onSurface,
+                                            maxLines = settings.homeLabelMaxLines.coerceIn(1, 2),
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (pages.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                repeat(pages.size) { i ->
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 3.dp)
+                                            .size(if (i == hPagerState.currentPage) 7.dp else 5.dp)
+                                            .clip(CircleShape)
+                                            .background(if (i == hPagerState.currentPage) palette.onSurface else palette.muted.copy(alpha = 0.4f))
+                                    )
+                                }
+                            }
                         }
                     }
                 } else if (settings.drawerLayout == DrawerLayout.GRID) {

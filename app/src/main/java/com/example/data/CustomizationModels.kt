@@ -60,6 +60,7 @@ enum class PageTransitionStyle(val label: String) {
     SLIDE("Slide"),
     FADE("Fade"),
     STACK("Stack"),
+    CUBE("Cube"),
     DOT_DISSOLVE("Dot")
 }
 

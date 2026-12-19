@@ -61,9 +61,11 @@ data class LiveSystemState(
     val carrierName: String? = null,
     val airplaneModeOn: Boolean? = null,
     val dndEnabled: Boolean? = null,
+    val dndFilterRaw: Int? = null,
     val locationEnabled: Boolean? = null,
     val hotspotEnabled: Boolean? = null,
     val nextAlarmText: String? = null,
+    val nextAlarmPackage: String? = null,
     val vpnActive: Boolean? = null,
     val autoRotateOn: Boolean? = null,
     val batterySaverOn: Boolean? = null,
@@ -381,6 +383,8 @@ class LiveSystemStateMonitor(context: Context) {
         val wifi = readWifi()
         val mob = readMobile()
         val vpn = readVpn()
+        val dndRaw = SystemControlHelper.readDndFilterRawOrNull(appContext)
+        val nextAlarm = readNextAlarmInfo()
         return LiveSystemState(
             batteryPct = pct,
             isCharging = charging,
@@ -400,10 +404,12 @@ class LiveSystemStateMonitor(context: Context) {
             mobileServiceState = mob.serviceState,
             carrierName = mob.carrierName,
             airplaneModeOn = SystemControlHelper.readAirplaneModeOrNull(appContext),
-            dndEnabled = SystemControlHelper.readDndEnabledOrNull(appContext),
+            dndEnabled = SystemControlHelper.parseDndEnabledFromFilter(dndRaw),
+            dndFilterRaw = dndRaw,
             locationEnabled = readLocationEnabled(),
             hotspotEnabled = readHotspotEnabled(),
-            nextAlarmText = readNextAlarmText(),
+            nextAlarmText = nextAlarm.first,
+            nextAlarmPackage = nextAlarm.second,
             vpnActive = vpn,
             autoRotateOn = SystemControlHelper.readAutoRotateOrNull(appContext),
             batterySaverOn = SystemControlHelper.readBatterySaverOrNull(appContext),
@@ -628,12 +634,16 @@ class LiveSystemStateMonitor(context: Context) {
         method.invoke(wm) as? Boolean
     }.getOrNull()
 
-    private fun readNextAlarmText(): String? = runCatching {
-        val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return null
-        val alarm = am.nextAlarmClock ?: return null
+    private fun readNextAlarmInfo(): Pair<String?, String?> = runCatching {
+        val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return null to null
+        val alarm = am.nextAlarmClock ?: return null to null
+        val now = System.currentTimeMillis()
+        // Guard against stale alarms whose trigger time has already passed.
+        if (alarm.triggerTime <= now) return null to null
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        fmt.format(Date(alarm.triggerTime))
-    }.getOrNull()
+        val pkg = runCatching { alarm.showIntent?.creatorPackage }.getOrNull()
+        fmt.format(Date(alarm.triggerTime)) to pkg
+    }.getOrDefault(null to null)
 
     private fun refreshBluetooth() {
         val bt = readBluetooth()
@@ -695,7 +705,8 @@ class LiveSystemStateMonitor(context: Context) {
     }
 
     private fun refreshNextAlarm() {
-        _state.update { it.copy(nextAlarmText = readNextAlarmText()) }
+        val (text, pkg) = readNextAlarmInfo()
+        _state.update { it.copy(nextAlarmText = text, nextAlarmPackage = pkg) }
     }
 
     private fun refreshAirplaneMode() {
@@ -707,9 +718,11 @@ class LiveSystemStateMonitor(context: Context) {
     }
 
     private fun refreshDnd() {
+        val raw = SystemControlHelper.readDndFilterRawOrNull(appContext)
         _state.update {
             it.copy(
-                dndEnabled = SystemControlHelper.readDndEnabledOrNull(appContext),
+                dndEnabled = SystemControlHelper.parseDndEnabledFromFilter(raw),
+                dndFilterRaw = raw,
                 hasDndPolicy = PermissionHelper.hasDndPolicy(appContext)
             )
         }
