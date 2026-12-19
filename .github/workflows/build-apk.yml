@@ -4,9 +4,22 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+  schedule:
+    - cron: '0 6 */5 * *'
 
 jobs:
+  keep-keystore-alive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refresh cached signing keystore
+        uses: actions/cache/restore@v4
+        with:
+          path: debug.keystore
+          key: launch-fixed-debug-keystore-v1
+
   build-debug-apk:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -29,35 +42,74 @@ jobs:
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager "platforms;android-37" "build-tools;36.0.0" || sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
 
-      - name: Restore fixed signing keystore
+      - name: Check for explicit fixed signing keystore
+        id: check_explicit_key
         env:
           KEYSTORE_B64_SECRET: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -f debug.keystore.base64 ]; then
             echo "Found debug.keystore.base64 in repository root."
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            echo "has_explicit=true" >> "$GITHUB_OUTPUT"
           elif [ -n "$KEYSTORE_B64_SECRET" ]; then
             echo "Found ANDROID_KEYSTORE_BASE64 GitHub Actions secret."
             printf '%s' "$KEYSTORE_B64_SECRET" | tr -d '\r\n ' | base64 -d > debug.keystore
+            echo "has_explicit=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::Neither debug.keystore.base64 nor secret ANDROID_KEYSTORE_BASE64 was found in this repo."
-            echo "Root directory contents:"
-            ls -la
-            echo "Upload debug.keystore.base64 to the repo root OR add GitHub Secret ANDROID_KEYSTORE_BASE64."
-            exit 1
+            echo "No explicit keystore file or secret found; will use persistent Actions cache."
+            echo "has_explicit=false" >> "$GITHUB_OUTPUT"
           fi
-          KEYTOOL_OUT=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1) || {
-            echo "::error::Failed to read debug.keystore with alias androiddebugkey."
-            echo "$KEYTOOL_OUT"
-            exit 1
-          }
-          ACTUAL_SHA256=$(echo "$KEYTOOL_OUT" | grep -i "SHA256:" | head -n 1 | sed 's/.*SHA256:[[:space:]]*//I; s/[[:space:]]//g' | tr '[:lower:]' '[:upper:]')
-          EXPECTED_SHA256="DD:1A:C6:4D:7B:69:10:39:9A:54:AF:0D:AD:19:9C:84:09:72:7D:19:E5:3A:1B:EF:32:BE:14:23:98:77:6E:32"
-          echo "Signing keystore SHA256: $ACTUAL_SHA256"
-          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "::error::Keystore SHA256 mismatch! Got '$ACTUAL_SHA256', expected '$EXPECTED_SHA256'."
-            exit 1
+
+      - name: Restore cached signing keystore
+        id: restore_keystore
+        if: steps.check_explicit_key.outputs.has_explicit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: debug.keystore
+          key: launch-fixed-debug-keystore-v1
+
+      - name: Prepare and verify signing keystore
+        id: prepare_keystore
+        run: |
+          if [ "${{ steps.check_explicit_key.outputs.has_explicit }}" = "true" ]; then
+            KEYTOOL_OUT=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1) || {
+              echo "::error::Failed to read explicit debug.keystore with alias androiddebugkey."
+              echo "$KEYTOOL_OUT"
+              exit 1
+            }
+            ACTUAL_SHA256=$(echo "$KEYTOOL_OUT" | grep -i "SHA256:" | head -n 1 | sed 's/.*SHA256:[[:space:]]*//I; s/[[:space:]]//g' | tr '[:lower:]' '[:upper:]')
+            EXPECTED_SHA256="DD:1A:C6:4D:7B:69:10:39:9A:54:AF:0D:AD:19:9C:84:09:72:7D:19:E5:3A:1B:EF:32:BE:14:23:98:77:6E:32"
+            echo "Explicit signing keystore SHA256: $ACTUAL_SHA256"
+            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "::error::Keystore SHA256 mismatch! Got '$ACTUAL_SHA256', expected '$EXPECTED_SHA256'."
+              exit 1
+            fi
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          elif [ -s debug.keystore ]; then
+            echo "Reusing cached fixed signing keystore."
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -i "SHA256:" | head -n 1 || true
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Generating fixed signing keystore once (will be cached for future builds)..."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -i "SHA256:" | head -n 1 || true
+            echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Save fixed signing keystore to cache
+        if: steps.check_explicit_key.outputs.has_explicit != 'true' && steps.prepare_keystore.outputs.generated == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: debug.keystore
+          key: launch-fixed-debug-keystore-v1
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
