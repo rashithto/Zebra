@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Launch</string>
+    <string name="accessibility_service_label">Launch gestures</string>
+    <string name="accessibility_service_description">Allows Launch to lock the screen on double-tap and open the notification shade on swipe down. Launch does not read screen content or collect personal data.</string>
+    <string name="notification_listener_label">Launch notifications &amp; media</string>
+</resources>

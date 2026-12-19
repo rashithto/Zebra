@@ -1,0 +1,127 @@
+package com.example.services
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.AppOpsManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Process
+import android.provider.Settings
+import android.text.TextUtils
+import androidx.core.content.ContextCompat
+import com.example.data.PermissionKind
+import com.example.data.PermissionStatus
+
+object PermissionHelper {
+
+    fun isDefaultHome(context: Context): Boolean {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolveInfo = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        return resolveInfo?.activityInfo?.packageName == context.packageName
+    }
+
+    fun hasAccessibility(context: Context): Boolean {
+        if (LaunchAccessibilityService.isAvailable()) return true
+        val expected = "${context.packageName}/${LaunchAccessibilityService::class.java.name}"
+        val setting = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        }.getOrNull() ?: return false
+        return TextUtils.SimpleStringSplitter(':').apply { setString(setting) }.any {
+            it.equals(expected, ignoreCase = true)
+        }
+    }
+
+    fun hasNotificationAccess(context: Context): Boolean {
+        val flat = runCatching {
+            Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        }.getOrNull() ?: return false
+        return flat.contains(context.packageName)
+    }
+
+    fun hasWriteSettings(context: Context): Boolean =
+        runCatching { Settings.System.canWrite(context) }.getOrDefault(false)
+
+    fun hasDndPolicy(context: Context): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return runCatching { nm.isNotificationPolicyAccessGranted }.getOrDefault(false)
+    }
+
+    fun hasUsageAccess(context: Context): Boolean {
+        return runCatching {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    context.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    context.packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        }.getOrDefault(false)
+    }
+
+    fun hasContacts(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun hasLocation(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun checkAll(context: Context): List<PermissionStatus> = listOf(
+        PermissionStatus(PermissionKind.DEFAULT_HOME, isDefaultHome(context)),
+        PermissionStatus(PermissionKind.ACCESSIBILITY, hasAccessibility(context)),
+        PermissionStatus(PermissionKind.NOTIFICATION_ACCESS, hasNotificationAccess(context)),
+        PermissionStatus(PermissionKind.WRITE_SETTINGS, hasWriteSettings(context)),
+        PermissionStatus(PermissionKind.DND_POLICY, hasDndPolicy(context)),
+        PermissionStatus(PermissionKind.USAGE_ACCESS, hasUsageAccess(context)),
+        PermissionStatus(PermissionKind.CONTACTS, hasContacts(context)),
+        PermissionStatus(PermissionKind.LOCATION, hasLocation(context))
+    )
+
+    fun openPermissionSettings(context: Context, kind: PermissionKind) {
+        val intent = when (kind) {
+            PermissionKind.DEFAULT_HOME -> Intent(Settings.ACTION_HOME_SETTINGS)
+            PermissionKind.ACCESSIBILITY -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            PermissionKind.NOTIFICATION_ACCESS -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            PermissionKind.WRITE_SETTINGS -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+            PermissionKind.DND_POLICY -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+            PermissionKind.USAGE_ACCESS -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            PermissionKind.CONTACTS, PermissionKind.LOCATION -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+
+    /** Attempts to expand the system notification shade cleanly via Accessibility, StatusBarManager, or fallback. */
+    @SuppressLint("WrongConstant")
+    fun expandNotificationShade(context: Context): Boolean {
+        if (LaunchAccessibilityService.openNotificationShade()) return true
+        return runCatching {
+            val statusBarService = context.getSystemService("statusbar") ?: return false
+            val clazz = Class.forName("android.app.StatusBarManager")
+            val method = clazz.getMethod("expandNotificationsPanel")
+            method.invoke(statusBarService)
+            true
+        }.getOrDefault(false)
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Launch",
+  "description": "Minimal monochrome dot-matrix Android home launcher with editable grid, folders, app drawer, widgets, control panel, wallpapers, and always-on clock.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

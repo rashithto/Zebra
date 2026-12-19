@@ -1,0 +1,656 @@
+package com.example.ui.screens
+
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.ActiveOverlay
+import com.example.data.AppInfo
+import com.example.data.LauncherSettings
+import com.example.data.PermissionKind
+import com.example.data.PermissionStatus
+import com.example.data.SwipeDownAction
+import com.example.data.ThemeMode
+import com.example.services.PermissionHelper
+import com.example.services.SystemControlHelper
+import com.example.ui.components.DotGridBackground
+import com.example.ui.components.FlatCard
+import com.example.ui.components.LaunchAppIcon
+import com.example.ui.components.MonoPillChip
+import com.example.ui.components.SectionHeader
+import com.example.ui.theme.LaunchTokens
+import com.example.ui.theme.SpaceMonoFontFamily
+import kotlinx.coroutines.launch
+
+@Composable
+fun SettingsScreen(
+    settings: LauncherSettings,
+    hiddenCount: Int,
+    onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
+    onOpenOverlay: (ActiveOverlay) -> Unit,
+    onSetWeatherCity: (String) -> Unit,
+    onBuildBackupJson: suspend () -> String,
+    onBuildThemeJson: () -> String,
+    onRestoreJson: (String) -> Unit,
+    onShowMessage: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var cityDraft by remember(settings.weatherCity) { mutableStateOf(settings.weatherCity) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val json = onBuildBackupJson()
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                    onShowMessage("Backup saved")
+                }.onFailure { onShowMessage("Export failed") }
+            }
+        }
+    }
+
+    val exportThemeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val json = onBuildThemeJson()
+                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                onShowMessage("Theme exported")
+            }.onFailure { onShowMessage("Theme export failed") }
+        }
+    }
+
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                if (text != null) onRestoreJson(text)
+            }.onFailure { onShowMessage("Could not read file") }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+    ) {
+        DotGridBackground(modifier = Modifier.fillMaxSize())
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("SETTINGS", style = MaterialTheme.typography.headlineMedium, fontFamily = SpaceMonoFontFamily, color = palette.onSurface)
+                IconButton(onClick = onClose, modifier = Modifier.testTag("close_settings_button")) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close Settings", tint = palette.onSurface)
+                }
+            }
+
+            // Default home shortcut
+            FlatCard(
+                cornerRadius = 24.dp,
+                backgroundColor = palette.inverseSurface,
+                borderColor = palette.inverseSurface,
+                onClick = { PermissionHelper.openPermissionSettings(context, PermissionKind.DEFAULT_HOME) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("SET AS DEFAULT HOME", style = MaterialTheme.typography.labelLarge, color = palette.onInverseSurface)
+                        Text(
+                            if (PermissionHelper.isDefaultHome(context)) "Launch is active" else "Tap to choose Launch",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.onInverseSurface.copy(alpha = 0.72f)
+                        )
+                    }
+                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = palette.onInverseSurface)
+                }
+            }
+
+            // Full Customization Studio card
+            FlatCard(
+                cornerRadius = 24.dp,
+                backgroundColor = palette.card,
+                borderColor = palette.accent,
+                onClick = { onOpenOverlay(ActiveOverlay.CUSTOMIZATION) },
+                modifier = Modifier.fillMaxWidth().testTag("open_customization_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
+                            Text("CUSTOMIZATION STUDIO", style = MaterialTheme.typography.labelLarge, fontFamily = SpaceMonoFontFamily, color = palette.onSurface)
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Theme, accent wheel, icons, fonts, grid, drawer, gestures, panel, animations & profiles",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.muted
+                        )
+                    }
+                    Text("OPEN", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                }
+            }
+
+            SectionHeader("APPEARANCE", accentDot = true)
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("THEME", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        ThemeMode.entries.forEach { mode ->
+                            MonoPillChip(
+                                label = mode.name,
+                                selected = settings.themeMode == mode,
+                                onClick = { onUpdateSettings { it.copy(themeMode = mode) } },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    SettingSwitchRow(
+                        title = "Monochrome icons",
+                        subtitle = "Turn off to show original colorful icons",
+                        checked = settings.monochromeIcons,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(monochromeIcons = it) } }
+                    )
+                    SettingSwitchRow(
+                        title = "Home labels",
+                        subtitle = "Show app and folder names on Home",
+                        checked = settings.showLabelsOnHome,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(showLabelsOnHome = it) } }
+                    )
+                    SettingSwitchRow(
+                        title = "Notification dots & counts",
+                        subtitle = "Requires Notification Access",
+                        checked = settings.showNotificationDots,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(showNotificationDots = it) } }
+                    )
+                    Text("ICON SIZE · ${settings.iconSizeDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    Slider(
+                        value = settings.iconSizeDp.toFloat(),
+                        onValueChange = { v -> onUpdateSettings { it.copy(iconSizeDp = v.toInt()) } },
+                        valueRange = 42f..64f,
+                        colors = SliderDefaults.colors(thumbColor = palette.onSurface, activeTrackColor = palette.onSurface)
+                    )
+                }
+            }
+
+            SectionHeader("GRID & GESTURES")
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("HOME COLUMNS", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(3, 4, 5).forEach { cols ->
+                            MonoPillChip(
+                                label = "$cols COL",
+                                selected = settings.gridColumns == cols,
+                                onClick = { onUpdateSettings { it.copy(gridColumns = cols) } },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text("SWIPE DOWN ACTION", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        MonoPillChip(
+                            label = "Control Panel",
+                            selected = settings.swipeDownAction == SwipeDownAction.CONTROL_PANEL,
+                            onClick = { onUpdateSettings { it.copy(swipeDownAction = SwipeDownAction.CONTROL_PANEL) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                        MonoPillChip(
+                            label = "Shade",
+                            selected = settings.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE,
+                            onClick = { onUpdateSettings { it.copy(swipeDownAction = SwipeDownAction.NOTIFICATION_SHADE) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    SettingSwitchRow(
+                        title = "Double-tap to lock",
+                        subtitle = "Uses Launch Accessibility service",
+                        checked = settings.doubleTapToLock,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(doubleTapToLock = it) } }
+                    )
+                    SettingSwitchRow(
+                        title = "Haptic ticks",
+                        subtitle = "Subtle tactile feedback on gestures & A–Z rail",
+                        checked = settings.hapticFeedback,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(hapticFeedback = it) } }
+                    )
+                }
+            }
+
+            SectionHeader("CONTROL PANEL")
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingSwitchRow(
+                        title = "Red active tiles",
+                        subtitle = "Highlight active Quick Settings tiles with accent color",
+                        checked = settings.panelActiveUseAccent,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(panelActiveUseAccent = it) } }
+                    )
+                    SettingSwitchRow(
+                        title = "Show media card",
+                        subtitle = "Display media controls inside the Control Panel",
+                        checked = settings.panelShowMediaCard,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(panelShowMediaCard = it) } }
+                    )
+                    Text("TILE CORNER ROUNDNESS · ${settings.panelTileCornerDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    Slider(
+                        value = settings.panelTileCornerDp.toFloat(),
+                        onValueChange = { v -> onUpdateSettings { it.copy(panelTileCornerDp = v.toInt()) } },
+                        valueRange = 8f..36f,
+                        colors = SliderDefaults.colors(thumbColor = palette.onSurface, activeTrackColor = palette.onSurface)
+                    )
+                    Text("TILE SPACING · ${settings.panelTileSpacingDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    Slider(
+                        value = settings.panelTileSpacingDp.toFloat(),
+                        onValueChange = { v -> onUpdateSettings { it.copy(panelTileSpacingDp = v.toInt()) } },
+                        valueRange = 4f..18f,
+                        colors = SliderDefaults.colors(thumbColor = palette.onSurface, activeTrackColor = palette.onSurface)
+                    )
+                }
+            }
+
+            SectionHeader("PRIVACY & HIDDEN APPS")
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingSwitchRow(
+                        title = "Fingerprint lock",
+                        subtitle = "Require biometric or device PIN for Hidden Apps",
+                        checked = settings.hiddenAppsLocked,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(hiddenAppsLocked = it) } }
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onOpenOverlay(ActiveOverlay.HIDDEN_MANAGE) },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Lock, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Manage hidden apps", style = MaterialTheme.typography.bodyLarge, color = palette.onSurface)
+                        }
+                        Text("$hiddenCount", style = MaterialTheme.typography.labelLarge, color = palette.accent)
+                    }
+                }
+            }
+
+            SectionHeader("WEATHER (OPEN-METEO)")
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = cityDraft,
+                        onValueChange = { cityDraft = it },
+                        label = { Text("City") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.onSurface,
+                            unfocusedBorderColor = palette.outline,
+                            focusedTextColor = palette.onSurface,
+                            unfocusedTextColor = palette.onSurface
+                        )
+                    )
+                    MonoPillChip(
+                        label = "Save",
+                        selected = true,
+                        onClick = { onSetWeatherCity(cityDraft) }
+                    )
+                }
+            }
+
+            SectionHeader("EXTRAS & HYPEROS SETUP")
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        MonoPillChip("Wallpapers", selected = false, onClick = { onOpenOverlay(ActiveOverlay.WALLPAPER) }, modifier = Modifier.weight(1f))
+                        MonoPillChip("AOD Clock", selected = false, onClick = { onOpenOverlay(ActiveOverlay.AOD) }, modifier = Modifier.weight(1f))
+                        MonoPillChip("Permissions", selected = false, onClick = { onOpenOverlay(ActiveOverlay.PERMISSIONS) }, modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.elevated)
+                            .clickable { SystemControlHelper.openSystemPanel(context, "hyperos_autostart") }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(Icons.Outlined.Info, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("POCO F6 / HYPEROS 2 TIPS", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                            Text(
+                                "1. Enable Autostart for Launch so HyperOS does not kill the launcher.\n2. Set Battery Saver to \"No restrictions\" in App Info.\n3. Allow Accessibility & Notification Access under Permissions.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.muted
+                            )
+                        }
+                    }
+                }
+            }
+
+            SectionHeader("BACKUP & THEME TRANSFER")
+            FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FlatCard(
+                            modifier = Modifier.weight(1f),
+                            backgroundColor = palette.elevated,
+                            cornerRadius = 18.dp,
+                            onClick = { exportBackupLauncher.launch("launch-backup.json") }
+                        ) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                Icon(Icons.Outlined.Upload, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("BACKUP", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                            }
+                        }
+                        FlatCard(
+                            modifier = Modifier.weight(1f),
+                            backgroundColor = palette.elevated,
+                            cornerRadius = 18.dp,
+                            onClick = { importJsonLauncher.launch(arrayOf("application/json", "*/*")) }
+                        ) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("RESTORE", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        MonoPillChip("Export Theme", selected = false, onClick = { exportThemeLauncher.launch("launch-theme.json") }, modifier = Modifier.weight(1f))
+                        MonoPillChip("Import Theme", selected = false, onClick = { importJsonLauncher.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LaunchTokens.palette
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = palette.muted)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onInverseSurface,
+                checkedTrackColor = palette.inverseSurface,
+                uncheckedThumbColor = palette.muted,
+                uncheckedTrackColor = palette.elevated,
+                uncheckedBorderColor = palette.outline
+            )
+        )
+    }
+}
+
+@Composable
+fun PermissionsOnboardingScreen(
+    permissions: List<PermissionStatus>,
+    onRefresh: () -> Unit,
+    onDone: () -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val context = LocalContext.current
+
+    val contactsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onRefresh() }
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onRefresh() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+    ) {
+        DotGridBackground(modifier = Modifier.fillMaxSize())
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Security, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("PERMISSIONS", style = MaterialTheme.typography.headlineMedium, fontFamily = SpaceMonoFontFamily, color = palette.onSurface)
+                }
+                IconButton(onClick = onDone) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = palette.onSurface)
+                }
+            }
+            Text(
+                "Every special permission is optional. Missing ones disable only their matching feature without crashing Launch.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.muted,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(permissions, key = { it.kind.name }) { item ->
+                    FlatCard(
+                        cornerRadius = 24.dp,
+                        borderColor = if (item.granted) palette.outline else palette.outline,
+                        onClick = {
+                            when (item.kind) {
+                                PermissionKind.CONTACTS -> contactsLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                PermissionKind.LOCATION -> locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                else -> PermissionHelper.openPermissionSettings(context, item.kind)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(item.kind.title.uppercase(), style = MaterialTheme.typography.labelLarge, color = palette.onSurface)
+                                Spacer(Modifier.height(4.dp))
+                                Text(item.kind.description, style = MaterialTheme.typography.bodyMedium, color = palette.muted)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (item.granted) palette.inverseSurface else palette.accent)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (item.granted) "OK" else "OPEN",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (item.granted) palette.onInverseSurface else androidx.compose.ui.graphics.Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            MonoPillChip(
+                label = "Continue to Launch",
+                selected = true,
+                onClick = onDone,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+fun HiddenAppsManageScreen(
+    allApps: List<AppInfo>,
+    hiddenKeys: Set<String>,
+    monochromeIcons: Boolean,
+    onToggleHidden: (String, Boolean) -> Unit,
+    onClose: () -> Unit
+) {
+    val palette = LaunchTokens.palette
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+    ) {
+        DotGridBackground(modifier = Modifier.fillMaxSize())
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(palette.accent))
+                    Spacer(Modifier.width(8.dp))
+                    Text("HIDDEN APPS", style = MaterialTheme.typography.headlineMedium, fontFamily = SpaceMonoFontFamily, color = palette.onSurface)
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Done", tint = palette.onSurface)
+                }
+            }
+            Text(
+                "Tap any app to hide it from your home screen and app drawer.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.muted,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(allApps, key = { it.key }) { app ->
+                    val isHidden = app.key in hiddenKeys
+                    FlatCard(
+                        cornerRadius = 20.dp,
+                        borderColor = if (isHidden) palette.accent else palette.outline,
+                        onClick = { onToggleHidden(app.key, !isHidden) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp).fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LaunchAppIcon(
+                                bitmap = app.icon,
+                                label = app.label,
+                                size = 40.dp,
+                                monochrome = monochromeIcons
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(app.label, style = MaterialTheme.typography.bodyLarge, color = palette.onSurface, modifier = Modifier.weight(1f))
+                            Icon(
+                                imageVector = if (isHidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (isHidden) "Hidden" else "Visible",
+                                tint = if (isHidden) palette.accent else palette.muted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
