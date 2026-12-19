@@ -628,17 +628,14 @@ fun LaunchAppIcon(
                     )
                 }
                 imageBitmap != null -> {
-                    val monoFilter = remember(palette.iconContrast, effectiveMode, glyphTint) {
-                        tintedIconFilter(glyphTint, 1f, palette.iconContrast)
-                    }
+                    // Silhouette was rejected as a solid blob/square — fall back to real full-color icon clipped to circle
                     Image(
                         bitmap = imageBitmap,
                         contentDescription = label,
-                        contentScale = ContentScale.Fit,
-                        colorFilter = monoFilter,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(size * 0.56f)
-                            .clip(CircleShape)
+                            .fillMaxSize()
+                            .clip(shape)
                             .graphicsLayer {
                                 scaleX = palette.iconScale
                                 scaleY = palette.iconScale

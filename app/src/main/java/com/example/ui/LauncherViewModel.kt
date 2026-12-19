@@ -237,6 +237,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val apps = applyIconPackIfSelected(appLoader.loadInstalledApps(includeUsage = true), settings.value.selectedIconPackPackage)
             _allApps.value = apps
             repository.seedInitialAppsIfEmpty(apps)
+            if (appLoader.lastLoadSummary.isNotBlank()) showMessage(appLoader.lastLoadSummary)
             refreshPermissions()
             refreshWeather()
             applyWallpaperColorsIfEnabled()
@@ -254,6 +255,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
             val raw = appLoader.loadInstalledApps(includeUsage = true)
             _allApps.value = applyIconPackIfSelected(raw, settings.value.selectedIconPackPackage)
+            if (appLoader.lastLoadSummary.isNotBlank()) showMessage(appLoader.lastLoadSummary)
             _batteryInfo.value = SystemControlHelper.getBatteryInfo(context)
         }
     }
@@ -269,7 +271,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             if (iconMap.isEmpty()) return@withContext apps
             apps.map { app ->
                 val bmp = IconPackHelper.loadPackIconBitmap(context, packPkg, iconMap, app.packageName, app.activityName)
-                if (bmp != null) app.copy(icon = bmp) else app
+                if (bmp != null) {
+                    app.copy(icon = bmp, monochromeGlyph = appLoader.extractGlyphFromBitmap(bmp, 128))
+                } else app
             }
         }
     }

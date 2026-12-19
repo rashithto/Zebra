@@ -29,18 +29,19 @@ jobs:
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager "platforms;android-37" "build-tools;36.0.0" || sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
 
-      - name: Ensure debug.keystore exists
+      - name: Restore fixed signing keystore from debug.keystore.base64
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "::error::debug.keystore.base64 is missing! Refusing to generate a new random keystore so APK updates stay compatible."
+            exit 1
+          fi
+          base64 -d debug.keystore.base64 > debug.keystore
+          ACTUAL_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -i "SHA256:" | awk '{print $2}')
+          EXPECTED_SHA256="DD:1A:C6:4D:7B:69:10:39:9A:54:AF:0D:AD:19:9C:84:09:72:7D:19:E5:3A:1B:EF:32:BE:14:23:98:77:6E:32"
+          echo "Signing keystore SHA256: $ACTUAL_SHA256"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Keystore SHA256 mismatch! Expected $EXPECTED_SHA256"
+            exit 1
           fi
 
       - name: Set up Gradle

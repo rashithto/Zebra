@@ -177,8 +177,8 @@ fun AppDrawerSheet(
 
     val drawerBg = when (settings.drawerBackgroundStyle) {
         DrawerBackgroundStyle.SOLID -> palette.background
-        DrawerBackgroundStyle.BLUR -> palette.frostedSheet.copy(alpha = 0.90f)
-        DrawerBackgroundStyle.TRANSPARENT -> palette.frostedSheet.copy(alpha = 0.66f)
+        DrawerBackgroundStyle.BLUR -> palette.background.copy(alpha = 0.96f)
+        DrawerBackgroundStyle.TRANSPARENT -> palette.background.copy(alpha = 0.90f)
     }
     val badgeColor = settings.notificationBadgeColorHex?.let { androidx.compose.ui.graphics.Color(it) } ?: palette.badgeDefault
     val searchAtBottom = settings.searchBarPosition == SearchBarPosition.BOTTOM
@@ -754,7 +754,7 @@ fun AppDrawerSheet(
             if (searchAtBottom) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = palette.card,
+                    color = palette.elevated,
                     border = BorderStroke(1.dp, if (searchQuery.isNotEmpty()) palette.onSurface else palette.outline),
                     modifier = Modifier
                         .fillMaxWidth()

@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -374,7 +375,13 @@ private fun LaunchRoot(
                 onApplyWallpaperColors = { viewModel.applyWallpaperColorsIfEnabled(forceEnable = true) }
             )
         }
-        HomeScreen(state = homeState, actions = homeActions)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (activeOverlay == ActiveOverlay.DRAWER) 0f else 1f }
+        ) {
+            HomeScreen(state = homeState, actions = homeActions)
+        }
 
         val speedFactor = settings.animationSpeed.coerceIn(0.5f, 2.0f)
         val overlayStiffness = (Spring.StiffnessMediumLow * speedFactor).coerceIn(220f, 1200f)
