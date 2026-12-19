@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.FontChoice
+import com.example.data.IconStyleMode
 import com.example.data.SurfaceStyle
 import com.example.data.ThemeMode
 
@@ -31,63 +32,92 @@ data class LaunchPalette(
     val inverseSurface: Color,
     val onInverseSurface: Color,
     val dotSubtle: Color,
+    val frostedCard: Color,
+    val frostedSheet: Color,
+    val frostedOutline: Color,
+    val badgeDefault: Color = SageOliveBadge,
+    val smallCardRadius: Dp = 24.dp,
+    val bigCardRadius: Dp = 32.dp,
+    val sheetRadius: Dp = 36.dp,
     val accent: Color = SignalRed,
-    val cornerRadius: Dp = 26.dp,
+    val cornerRadius: Dp = 24.dp,
     val outlineThickness: Dp = 1.dp,
     val fontScale: Float = 1.0f,
     val clockFont: FontChoice = FontChoice.DOT_MATRIX,
     val labelFont: FontChoice = FontChoice.SANS,
-    val widgetFont: FontChoice = FontChoice.DOT_MATRIX
+    val widgetFont: FontChoice = FontChoice.DOT_MATRIX,
+    val iconScale: Float = 1.0f,
+    val iconPaddingDp: Int = 0,
+    val iconBorderEnabled: Boolean = true,
+    val iconContrast: Float = 1.25f,
+    val iconTintEnabled: Boolean = false,
+    val iconTintColor: Color = OffWhiteSurface,
+    val iconTintStrength: Float = 0.72f,
+    val iconStyleMode: IconStyleMode = IconStyleMode.TINTED
 )
 
 fun FontChoice.toFontFamily(): FontFamily = when (this) {
-    FontChoice.DOT_MATRIX -> DotDisplayFontFamily
-    FontChoice.MONO -> SpaceMonoFontFamily
-    FontChoice.SANS -> SpaceGroteskFontFamily
+    FontChoice.DOT_MATRIX -> DotoFontFamily
+    FontChoice.MONO -> GeistMonoFontFamily
+    FontChoice.SANS -> GeistFontFamily
 }
 
 val DarkLaunchPalette = LaunchPalette(
     isDark = true,
-    background = PureBlack,
-    surface = VoidSurface,
-    card = DarkCard,
-    elevated = DarkElevated,
-    outline = DarkOutline,
-    onSurface = PureWhite,
+    background = DarkSurface,
+    surface = DarkSurface,
+    card = FrostedDarkCard,
+    elevated = Color(0xFF262626),
+    outline = FrostedDarkOutline,
+    onSurface = DarkText,
     muted = DarkMuted,
-    inverseSurface = PureWhite,
-    onInverseSurface = PureBlack,
-    dotSubtle = Color(0xFF262626),
+    inverseSurface = OffWhiteSurface,
+    onInverseSurface = LightText,
+    dotSubtle = Color(0xFF2C2C2A),
+    frostedCard = FrostedDarkCard,
+    frostedSheet = FrostedDarkSheet,
+    frostedOutline = FrostedDarkOutline,
+    badgeDefault = SageOliveBadge,
     accent = SignalRed
 )
 
-val DarkGrayLaunchPalette = LaunchPalette(
+val PureBlackLaunchPalette = LaunchPalette(
     isDark = true,
-    background = Color(0xFF161616),
-    surface = Color(0xFF1E1E1E),
-    card = Color(0xFF242424),
-    elevated = Color(0xFF2E2E2E),
-    outline = Color(0xFF3E3E3E),
-    onSurface = PureWhite,
-    muted = Color(0xFF9C9C9C),
-    inverseSurface = PureWhite,
-    onInverseSurface = Color(0xFF161616),
-    dotSubtle = Color(0xFF323232),
+    background = PureBlack,
+    surface = VoidSurface,
+    card = FrostedDarkCard,
+    elevated = Color(0xFF1E1E1E),
+    outline = FrostedDarkOutline,
+    onSurface = DarkText,
+    muted = DarkMuted,
+    inverseSurface = OffWhiteSurface,
+    onInverseSurface = LightText,
+    dotSubtle = Color(0xFF242422),
+    frostedCard = Color(0x80000000),
+    frostedSheet = Color(0xA60E0E0E),
+    frostedOutline = FrostedDarkOutline,
+    badgeDefault = SageOliveBadge,
     accent = SignalRed
 )
+
+val DarkGrayLaunchPalette = DarkLaunchPalette
 
 val LightLaunchPalette = LaunchPalette(
     isDark = false,
-    background = PureWhite,
-    surface = LightSurface,
-    card = LightCard,
-    elevated = LightElevated,
-    outline = LightOutline,
-    onSurface = PureBlack,
+    background = OffWhiteSurface,
+    surface = OffWhiteSurface,
+    card = FrostedLightCard,
+    elevated = Color(0xFFE5E5DF),
+    outline = FrostedLightOutline,
+    onSurface = LightText,
     muted = LightMuted,
-    inverseSurface = PureBlack,
-    onInverseSurface = PureWhite,
-    dotSubtle = Color(0xFFD5D5D5),
+    inverseSurface = LightText,
+    onInverseSurface = OffWhiteSurface,
+    dotSubtle = Color(0xFFD2D2CA),
+    frostedCard = FrostedLightCard,
+    frostedSheet = FrostedLightSheet,
+    frostedOutline = FrostedLightOutline,
+    badgeDefault = SageOliveBadge,
     accent = SignalRed
 )
 
@@ -95,21 +125,29 @@ val LocalLaunchPalette = staticCompositionLocalOf { DarkLaunchPalette }
 
 @Composable
 fun LaunchTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
-    surfaceStyle: SurfaceStyle = SurfaceStyle.PURE_BLACK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    surfaceStyle: SurfaceStyle = SurfaceStyle.AUTO,
     accentColorHex: Long = 0xFFD71921,
-    cornerRadiusDp: Int = 26,
+    cornerRadiusDp: Int = 24,
     outlineThicknessDp: Float = 1.0f,
     fontScale: Float = 1.0f,
     clockFont: FontChoice = FontChoice.DOT_MATRIX,
     labelFont: FontChoice = FontChoice.SANS,
     widgetFont: FontChoice = FontChoice.DOT_MATRIX,
+    iconScale: Float = 1.0f,
+    iconPaddingDp: Int = 0,
+    iconBorderEnabled: Boolean = true,
+    iconContrast: Float = 1.25f,
+    iconTintEnabled: Boolean = false,
+    iconTintColorHex: Long = 0xFFF1F1EC,
+    iconTintStrength: Float = 0.72f,
+    iconStyleMode: IconStyleMode = IconStyleMode.TINTED,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
     val basePalette = when (surfaceStyle) {
-        SurfaceStyle.PURE_BLACK -> DarkLaunchPalette
-        SurfaceStyle.DARK_GRAY -> DarkGrayLaunchPalette
+        SurfaceStyle.PURE_BLACK -> PureBlackLaunchPalette
+        SurfaceStyle.DARK_GRAY -> DarkLaunchPalette
         SurfaceStyle.WHITE -> LightLaunchPalette
         SurfaceStyle.AUTO -> {
             val useDark = when (themeMode) {
@@ -124,11 +162,22 @@ fun LaunchTheme(
     val palette = basePalette.copy(
         accent = accent,
         cornerRadius = cornerRadiusDp.coerceIn(4, 40).dp,
+        smallCardRadius = cornerRadiusDp.coerceIn(16, 32).dp,
+        bigCardRadius = (cornerRadiusDp + 8).coerceIn(24, 38).dp,
+        sheetRadius = 36.dp,
         outlineThickness = outlineThicknessDp.coerceIn(0f, 3.0f).dp,
         fontScale = fontScale,
         clockFont = clockFont,
         labelFont = labelFont,
-        widgetFont = widgetFont
+        widgetFont = widgetFont,
+        iconScale = iconScale.coerceIn(0.75f, 1.35f),
+        iconPaddingDp = iconPaddingDp.coerceIn(0, 12),
+        iconBorderEnabled = iconBorderEnabled,
+        iconContrast = iconContrast.coerceIn(0.8f, 1.8f),
+        iconTintEnabled = iconTintEnabled,
+        iconTintColor = Color(iconTintColorHex),
+        iconTintStrength = iconTintStrength.coerceIn(0f, 1f),
+        iconStyleMode = iconStyleMode
     )
 
     val colorScheme = if (palette.isDark) {
@@ -145,7 +194,7 @@ fun LaunchTheme(
             onBackground = palette.onSurface,
             surface = palette.surface,
             onSurface = palette.onSurface,
-            surfaceVariant = palette.card,
+            surfaceVariant = palette.elevated,
             onSurfaceVariant = palette.muted,
             outline = palette.outline,
             error = accent,
@@ -165,7 +214,7 @@ fun LaunchTheme(
             onBackground = palette.onSurface,
             surface = palette.surface,
             onSurface = palette.onSurface,
-            surfaceVariant = palette.card,
+            surfaceVariant = palette.elevated,
             onSurfaceVariant = palette.muted,
             outline = palette.outline,
             error = accent,
@@ -174,10 +223,10 @@ fun LaunchTheme(
     }
 
     val shapes = Shapes(
-        small = RoundedCornerShape((cornerRadiusDp * 0.55f).dp),
-        medium = RoundedCornerShape((cornerRadiusDp * 0.85f).dp),
-        large = RoundedCornerShape(cornerRadiusDp.dp),
-        extraLarge = RoundedCornerShape((cornerRadiusDp + 6).dp)
+        small = RoundedCornerShape(16.dp),
+        medium = RoundedCornerShape(24.dp),
+        large = RoundedCornerShape(32.dp),
+        extraLarge = RoundedCornerShape(36.dp)
     )
 
     CompositionLocalProvider(LocalLaunchPalette provides palette) {

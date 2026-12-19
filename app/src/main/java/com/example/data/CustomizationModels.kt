@@ -19,6 +19,13 @@ enum class IconShapeStyle(val label: String) {
     DOT_MATRIX("Dot Matrix")
 }
 
+enum class IconStyleMode(val label: String) {
+    TINTED("Tinted"),
+    ORIGINAL("Original"),
+    DARK_CIRCLES("Dark"),
+    OUTLINE_ONLY("Outline")
+}
+
 enum class DotBadgeStyle(val label: String) {
     DOT("Dot"),
     NUMBER("Number"),
@@ -120,8 +127,12 @@ enum class DotShapeStyle(val label: String) {
 }
 
 enum class ClockVisualStyle(val label: String) {
-    DIGITAL_DOT("Digital"),
+    DIGITAL_DOT("Dot"),
+    GOOEY("Gooey"),
+    MICROGRAPHICS("Micro"),
     ANALOG_DOT("Analog"),
+    CALM_RADIAL("Calm"),
+    OUTLINE_RING("Outline"),
     MINIMAL("Minimal")
 }
 
@@ -174,7 +185,8 @@ data class WidgetStyleConfig(
     val accentColorHex: Long? = null, // null = theme accent
     val fontChoice: FontChoice = FontChoice.DOT_MATRIX,
     val fontScale: FontScaleChoice = FontScaleChoice.NORMAL,
-    val bgStyle: WidgetBgStyle = WidgetBgStyle.SOLID,
+    val bgStyle: WidgetBgStyle = WidgetBgStyle.TRANSPARENT,
+    val bgOpacity: Float = 0.0f, // 0f transparent, 1f solid
     val cornerRadiusDp: Int = 26,
     val outlineThicknessDp: Float = 1.0f,
     val dotSizeDp: Float = 5.5f,
@@ -225,6 +237,7 @@ data class WidgetStyleConfig(
         put("fontChoice", fontChoice.name)
         put("fontScale", fontScale.name)
         put("bgStyle", bgStyle.name)
+        put("bgOpacity", bgOpacity.toDouble())
         put("cornerRadiusDp", cornerRadiusDp)
         put("outlineThicknessDp", outlineThicknessDp.toDouble())
         put("dotSizeDp", dotSizeDp.toDouble())
@@ -267,7 +280,8 @@ data class WidgetStyleConfig(
             accentColorHex = if (o.has("accentColorHex") && !o.isNull("accentColorHex")) o.getLong("accentColorHex") else null,
             fontChoice = runCatching { FontChoice.valueOf(o.optString("fontChoice")) }.getOrDefault(FontChoice.DOT_MATRIX),
             fontScale = runCatching { FontScaleChoice.valueOf(o.optString("fontScale")) }.getOrDefault(FontScaleChoice.NORMAL),
-            bgStyle = runCatching { WidgetBgStyle.valueOf(o.optString("bgStyle")) }.getOrDefault(WidgetBgStyle.SOLID),
+            bgStyle = runCatching { WidgetBgStyle.valueOf(o.optString("bgStyle")) }.getOrDefault(WidgetBgStyle.TRANSPARENT),
+            bgOpacity = o.optDouble("bgOpacity", 0.0).toFloat().coerceIn(0f, 1f),
             cornerRadiusDp = o.optInt("cornerRadiusDp", 26).coerceIn(4, 40),
             outlineThicknessDp = o.optDouble("outlineThicknessDp", 1.0).toFloat().coerceIn(0f, 3.5f),
             dotSizeDp = o.optDouble("dotSizeDp", 5.5).toFloat().coerceIn(2f, 10f),

@@ -152,6 +152,22 @@ object SystemControlHelper {
             "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             "battery_saver" -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
             "hyperos_autostart" -> Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT)
+            "system_navigation" -> {
+                val candidates = listOf(
+                    Intent("com.android.settings.SEARCH_RESULT_TRAMPOLINE").putExtra("query", "navigation"),
+                    Intent("android.settings.GESTURE_SETTINGS"),
+                    Intent(Settings.ACTION_DISPLAY_SETTINGS),
+                    Intent(Settings.ACTION_SETTINGS)
+                )
+                for (c in candidates) {
+                    val ok = runCatching {
+                        context.startActivity(c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    }.getOrDefault(false)
+                    if (ok) return
+                }
+                return
+            }
             else -> Intent(Settings.ACTION_SETTINGS)
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 

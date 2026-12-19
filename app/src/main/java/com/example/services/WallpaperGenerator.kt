@@ -40,6 +40,83 @@ object WallpaperGenerator {
         canvas.drawColor(palette.bgHex)
 
         when (style) {
+            WallpaperStyle.PASTEL_GRAIN -> {
+                val baseTop = if (Color.luminance(palette.bgHex) > 0.5f) Color.rgb(232, 237, 230) else Color.rgb(34, 42, 38)
+                val baseMid = if (Color.luminance(palette.bgHex) > 0.5f) Color.rgb(241, 241, 236) else Color.rgb(26, 26, 26)
+                val baseBot = if (Color.luminance(palette.bgHex) > 0.5f) Color.rgb(218, 226, 212) else Color.rgb(20, 24, 22)
+                val grad = android.graphics.LinearGradient(
+                    0f, 0f, width.toFloat() * 0.6f, height.toFloat(),
+                    intArrayOf(baseTop, baseMid, baseBot),
+                    floatArrayOf(0f, 0.48f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                paint.shader = grad
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+                paint.shader = null
+                // Soft pastel glow orb using accent hue subtly
+                val orbColor = Color.argb(
+                    if (Color.luminance(palette.bgHex) > 0.5f) 56 else 44,
+                    Color.red(palette.accentHex),
+                    Color.green(palette.accentHex),
+                    Color.blue(palette.accentHex)
+                )
+                paint.shader = android.graphics.RadialGradient(
+                    width * 0.68f, height * 0.28f, width * 0.9f,
+                    orbColor, Color.TRANSPARENT,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+                paint.shader = null
+                // Tactile film grain dots
+                val rng = java.util.Random(42L)
+                val grainCount = (width * height * (0.04f + accentDensity * 0.05f)).toInt().coerceAtMost(42000)
+                paint.color = if (Color.luminance(palette.bgHex) > 0.5f) Color.BLACK else Color.WHITE
+                for (i in 0 until grainCount) {
+                    paint.alpha = 8 + rng.nextInt(18)
+                    val gx = rng.nextInt(width).toFloat()
+                    val gy = rng.nextInt(height).toFloat()
+                    canvas.drawPoint(gx, gy, paint)
+                }
+            }
+
+            WallpaperStyle.GLOSSY_SWIRL -> {
+                val isLight = Color.luminance(palette.bgHex) > 0.5f
+                paint.shader = android.graphics.LinearGradient(
+                    0f, 0f, 0f, height.toFloat(),
+                    if (isLight) Color.rgb(236, 236, 230) else Color.rgb(22, 22, 24),
+                    if (isLight) Color.rgb(214, 218, 210) else Color.rgb(34, 34, 36),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+                paint.shader = null
+                // Layered translucent swirl arcs
+                val layers = 4
+                for (i in 0 until layers) {
+                    val cx = width * (0.25f + i * 0.2f)
+                    val cy = height * (0.22f + i * 0.16f)
+                    val r = width * (0.72f - i * 0.09f)
+                    paint.shader = android.graphics.RadialGradient(
+                        cx, cy, r,
+                        Color.argb(
+                            if (isLight) 70 else 58,
+                            if (i % 2 == 0) Color.red(palette.accentHex) else if (isLight) 255 else 180,
+                            if (i % 2 == 0) Color.green(palette.accentHex) else if (isLight) 255 else 185,
+                            if (i % 2 == 0) Color.blue(palette.accentHex) else if (isLight) 250 else 190
+                        ),
+                        Color.TRANSPARENT,
+                        android.graphics.Shader.TileMode.CLAMP
+                    )
+                    canvas.drawCircle(cx, cy, r, paint)
+                }
+                paint.shader = null
+                val rng = java.util.Random(7L)
+                paint.color = if (isLight) Color.BLACK else Color.WHITE
+                for (i in 0 until 24000) {
+                    paint.alpha = 6 + rng.nextInt(14)
+                    canvas.drawPoint(rng.nextInt(width).toFloat(), rng.nextInt(height).toFloat(), paint)
+                }
+            }
+
             WallpaperStyle.DOT_GRID -> {
                 val step = dotSpacing.coerceIn(16, 48).toFloat()
                 paint.color = palette.fgHex

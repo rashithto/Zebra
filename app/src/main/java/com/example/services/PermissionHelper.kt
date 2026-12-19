@@ -79,15 +79,32 @@ object PermissionHelper {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
+    fun hasMicrophone(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun hasBluetooth(context: Context): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+
+    fun hasOverlayPermission(context: Context): Boolean =
+        runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+
     fun checkAll(context: Context): List<PermissionStatus> = listOf(
         PermissionStatus(PermissionKind.DEFAULT_HOME, isDefaultHome(context)),
-        PermissionStatus(PermissionKind.ACCESSIBILITY, hasAccessibility(context)),
         PermissionStatus(PermissionKind.NOTIFICATION_ACCESS, hasNotificationAccess(context)),
         PermissionStatus(PermissionKind.WRITE_SETTINGS, hasWriteSettings(context)),
         PermissionStatus(PermissionKind.DND_POLICY, hasDndPolicy(context)),
         PermissionStatus(PermissionKind.USAGE_ACCESS, hasUsageAccess(context)),
+        PermissionStatus(PermissionKind.BLUETOOTH, hasBluetooth(context)),
+        PermissionStatus(PermissionKind.MICROPHONE, hasMicrophone(context)),
         PermissionStatus(PermissionKind.CONTACTS, hasContacts(context)),
-        PermissionStatus(PermissionKind.LOCATION, hasLocation(context))
+        PermissionStatus(PermissionKind.LOCATION, hasLocation(context)),
+        PermissionStatus(PermissionKind.ACCESSIBILITY, hasAccessibility(context)),
+        PermissionStatus(PermissionKind.OVERLAY, hasOverlayPermission(context))
     )
 
     fun openPermissionSettings(context: Context, kind: PermissionKind) {
@@ -100,9 +117,13 @@ object PermissionHelper {
             }
             PermissionKind.DND_POLICY -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             PermissionKind.USAGE_ACCESS -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-            PermissionKind.CONTACTS, PermissionKind.LOCATION -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", context.packageName, null)
+            PermissionKind.OVERLAY -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                data = Uri.parse("package:${context.packageName}")
             }
+            PermissionKind.CONTACTS, PermissionKind.LOCATION, PermissionKind.MICROPHONE, PermissionKind.BLUETOOTH ->
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         runCatching { context.startActivity(intent) }.onFailure {
@@ -112,10 +133,13 @@ object PermissionHelper {
         }
     }
 
-    /** Attempts to expand the system notification shade cleanly via Accessibility, StatusBarManager, or fallback. */
+    /**
+     * Strictly gated to when the user explicitly selects "System notifications" in Settings
+     * or manually taps "System shade". Never invoked by default Launch Control Panel gestures.
+     */
     @SuppressLint("WrongConstant")
-    fun expandNotificationShade(context: Context): Boolean {
-        if (LaunchAccessibilityService.openNotificationShade()) return true
+    fun expandNotificationShade(context: Context, userExplicitlyRequested: Boolean = false): Boolean {
+        if (!userExplicitlyRequested) return false
         return runCatching {
             val statusBarService = context.getSystemService("statusbar") ?: return false
             val clazz = Class.forName("android.app.StatusBarManager")

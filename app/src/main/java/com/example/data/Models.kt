@@ -5,21 +5,29 @@ import android.os.UserHandle
 import androidx.compose.runtime.Immutable
 
 enum class ThemeMode { DARK, LIGHT, SYSTEM }
-enum class SwipeDownAction { CONTROL_PANEL, NOTIFICATION_SHADE }
+enum class SwipeDownAction { CONTROL_PANEL, NOTIFICATION_SHADE, NOTHING }
 enum class DrawerLayout { GRID, LIST }
 enum class DrawerSort { NAME, USAGE, INSTALL_DATE }
 
 enum class BuiltInWidgetType(val label: String, val defaultColSpan: Int, val defaultRowSpan: Int) {
-    CLOCK("Dot Clock", 4, 2),
-    DATE("Date", 2, 1),
+    TEXT_STATUS("Status", 4, 2),
+    CLOCK("Dot Clock", 2, 2),
+    ANALOG_CLOCK("Analog", 2, 2),
+    CALM_CLOCK("Calm", 2, 2),
+    OUTLINE_CLOCK("Outline", 2, 2),
+    DATE("Date", 2, 2),
     WEATHER("Weather", 2, 1),
     BATTERY("Battery", 2, 1),
     CALENDAR("Calendar", 4, 2),
     TODO("To-Do", 4, 2),
     NOTES("Notes", 2, 2),
     STOPWATCH("Stopwatch", 2, 1),
+    RECORD_PILL("Record", 2, 1),
+    TORCH_BUTTON("Torch", 1, 1),
     MUSIC("Media", 4, 1),
-    COUNTDOWN("Countdown", 2, 1),
+    COUNTDOWN("Timer", 2, 1),
+    AWAY_TIME("Away Time", 2, 1),
+    CAPTURE("Capture", 4, 2),
     QUOTE("Quote", 4, 1),
     STEPS("Steps", 2, 1),
     SYSTEM("Storage/RAM", 2, 1),
@@ -70,6 +78,8 @@ data class NotificationEntry(
 )
 
 enum class WallpaperStyle(val label: String) {
+    PASTEL_GRAIN("Pastel"),
+    GLOSSY_SWIRL("Swirl"),
     DOT_GRID("Dot Grid"),
     DOT_CLOCK("Dot Clock"),
     HALFTONE("Halftone"),
@@ -92,6 +102,7 @@ data class AppInfo(
     val userSerial: Long,
     val isWorkProfile: Boolean,
     val icon: Bitmap?,
+    val monochromeGlyph: Bitmap? = null,
     val usageTimeMs: Long = 0L,
     val installTimeMs: Long = 0L
 ) {
@@ -120,21 +131,31 @@ data class ContactResult(
 @Immutable
 data class LauncherSettings(
     // Theme
-    val themeMode: ThemeMode = ThemeMode.DARK,
-    val surfaceStyle: SurfaceStyle = SurfaceStyle.PURE_BLACK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val surfaceStyle: SurfaceStyle = SurfaceStyle.AUTO,
     val accentColorHex: Long = 0xFFD71921,
-    val cornerRadiusDp: Int = 26,
+    val wallpaperColorsEnabled: Boolean = true,
+    val cornerRadiusDp: Int = 24,
     val outlineThicknessDp: Float = 1.0f,
     // Icons & labels
-    val iconSizeDp: Int = 54,
+    val iconSizeDp: Int = 58,
+    val iconScale: Float = 1.0f,
+    val iconPaddingDp: Int = 0,
+    val iconBorderEnabled: Boolean = true,
+    val iconContrast: Float = 1.25f,
     val iconShape: IconShapeStyle = IconShapeStyle.CIRCLE,
+    val iconStyleMode: IconStyleMode = IconStyleMode.TINTED,
     val monochromeIcons: Boolean = true,
-    val showLabelsOnHome: Boolean = true,
+    val iconTintEnabled: Boolean = true,
+    val iconTintColorHex: Long = 0xFFF1F1EC,
+    val iconTintStrength: Float = 0.72f,
+    val selectedIconPackPackage: String? = null,
+    val showLabelsOnHome: Boolean = false,
     val labelSizeSp: Int = 11,
     val labelFont: FontChoice = FontChoice.SANS,
     val showNotificationDots: Boolean = true,
-    val notificationBadgeStyle: DotBadgeStyle = DotBadgeStyle.NUMBER,
-    val notificationBadgeColorHex: Long? = null, // null = accent
+    val notificationBadgeStyle: DotBadgeStyle = DotBadgeStyle.DOT,
+    val notificationBadgeColorHex: Long? = 0xFFA8A878, // sage-olive default
     // Fonts
     val clockFont: FontChoice = FontChoice.DOT_MATRIX,
     val widgetFont: FontChoice = FontChoice.DOT_MATRIX,
@@ -150,26 +171,43 @@ data class LauncherSettings(
     val lockLayout: Boolean = false,
     val hideStatusBar: Boolean = false,
     val hideNavBar: Boolean = false,
+    val showPullHandle: Boolean = true,
+    val showGesturePill: Boolean = true,
+    val showHomeSearchPill: Boolean = true,
+    val showTopStatusLine: Boolean = true,
+    val textStatusShowDate: Boolean = true,
+    val textStatusShowWeather: Boolean = true,
+    val textStatusShowEvent: Boolean = true,
+    val textStatusShowCountdown: Boolean = true,
+    val homeBgOpacity: Float = 0.0f,
+    val dotGridOpacity: Float = 0.28f,
+    val dotGridSpacingDp: Int = 18,
     // Drawer
     val drawerLayout: DrawerLayout = DrawerLayout.GRID,
     val drawerColumns: Int = 4,
     val drawerRailSide: DrawerRailSide = DrawerRailSide.RIGHT,
-    val drawerBackgroundStyle: DrawerBackgroundStyle = DrawerBackgroundStyle.SOLID,
+    val drawerBackgroundStyle: DrawerBackgroundStyle = DrawerBackgroundStyle.BLUR,
     val drawerSort: DrawerSort = DrawerSort.NAME,
-    val searchBarPosition: SearchBarPosition = SearchBarPosition.TOP,
+    val searchBarPosition: SearchBarPosition = SearchBarPosition.BOTTOM,
     // Gestures
     val swipeDownAction: SwipeDownAction = SwipeDownAction.CONTROL_PANEL,
     val doubleTapToLock: Boolean = true,
+    val doubleTapControlPanel: Boolean = false,
+    val twoFingerSwipeDownPanel: Boolean = true,
+    val controlPanelHintDismissed: Boolean = false,
+    val debugGestureToasts: Boolean = true,
     val gestureSensitivity: Float = 0.5f,
     val gestureMapJson: String = serializeGestureMap(defaultGestureMap()),
+    val dynamicIslandJson: String = "",
     // Control Panel
     val panelTileShape: TileShapeStyle = TileShapeStyle.PILL,
     val panelTileScale: Float = 1.0f,
     val panelColumns: Int = 4,
+    val panelSplitMode: Boolean = false,
     val panelShowMediaCard: Boolean = true,
-    val panelActiveUseAccent: Boolean = false,
-    val panelTileCornerDp: Int = 26,
-    val panelTileSpacingDp: Int = 10,
+    val panelActiveUseAccent: Boolean = true,
+    val panelTileCornerDp: Int = 24,
+    val panelTileSpacingDp: Int = 12,
     val panelLayoutJson: String = "",
     val hapticFeedback: Boolean = true,
     val hapticStrength: HapticStrength = HapticStrength.LIGHT,
@@ -190,7 +228,9 @@ data class LauncherSettings(
     val weatherLon: Double = 77.5946,
     val weatherUseFahrenheit: Boolean = false,
     val weatherAutoLocation: Boolean = false,
-    // Widget defaults JSON
+    // Widget defaults
+    val widgetDefaultBgStyle: WidgetBgStyle = WidgetBgStyle.TRANSPARENT,
+    val widgetTransparency: Float = 0.62f, // frosted glass default translucency
     val globalWidgetStyleJson: String = ""
 )
 
@@ -216,20 +256,28 @@ data class MediaTrackState(
     val artist: String = "Open a media app",
     val isPlaying: Boolean = false,
     val packageName: String? = null,
-    val hasActiveSession: Boolean = false
+    val hasActiveSession: Boolean = false,
+    val artBitmap: Bitmap? = null,
+    val durationMs: Long = 0L,
+    val positionMs: Long = 0L
 )
 
 enum class ActiveOverlay {
     NONE,
     DRAWER,
     CONTROL_PANEL,
+    NOTIFICATIONS_PANEL,
     SETTINGS,
     CUSTOMIZATION,
     PERMISSIONS,
     WALLPAPER,
     AOD,
     WIDGET_PICKER,
-    HIDDEN_MANAGE
+    HIDDEN_MANAGE,
+    AWAY_TIME,
+    CAPTURE,
+    COLLECTOR,
+    DYNAMIC_ISLAND
 }
 
 enum class PermissionKind(val title: String, val description: String, val isRuntime: Boolean) {
@@ -240,12 +288,12 @@ enum class PermissionKind(val title: String, val description: String, val isRunt
     ),
     ACCESSIBILITY(
         "Accessibility",
-        "Powers double-tap to lock screen and swipe down to expand the system notification shade. Does not read screen content.",
+        "Powers optional double-tap to lock screen. Launch's Control Panel does NOT need this permission and never reads screen content.",
         false
     ),
     NOTIFICATION_ACCESS(
         "Notifications & Media",
-        "Enables live notification dots, unread counts on icons, and the Control Panel media card.",
+        "Enables live notification dots, unread counts on icons, the Notifications panel, and the Media card.",
         false
     ),
     WRITE_SETTINGS(
@@ -272,6 +320,21 @@ enum class PermissionKind(val title: String, val description: String, val isRunt
         "Approximate Location",
         "Optional permission for automatic Open-Meteo local weather. You can also enter a city manually.",
         true
+    ),
+    MICROPHONE(
+        "Microphone",
+        "Optional permission for live speech-to-text voice notes inside Capture.",
+        true
+    ),
+    BLUETOOTH(
+        "Nearby Devices",
+        "Optional permission to list paired and nearby Bluetooth devices in the Control Panel Bluetooth tile.",
+        true
+    ),
+    OVERLAY(
+        "Display Over Other Apps",
+        "Lets the Dynamic Island pill float around the front camera above other apps. Touch-through when idle.",
+        false
     )
 }
 

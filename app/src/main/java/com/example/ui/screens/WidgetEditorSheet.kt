@@ -119,9 +119,9 @@ fun WidgetEditorSheet(
     val fgColor = cfg.fgColorHex?.let { Color(it) } ?: palette.onSurface
     val accentColor = cfg.accentColorHex?.let { Color(it) } ?: palette.accent
     val previewBg = when (cfg.bgStyle) {
-        WidgetBgStyle.SOLID -> palette.card
-        WidgetBgStyle.OUTLINE -> Color.Transparent
-        WidgetBgStyle.TRANSPARENT -> Color.Transparent
+        WidgetBgStyle.SOLID -> palette.card.copy(alpha = cfg.bgOpacity.coerceIn(0.15f, 1f))
+        WidgetBgStyle.OUTLINE -> palette.card.copy(alpha = cfg.bgOpacity.coerceIn(0f, 1f))
+        WidgetBgStyle.TRANSPARENT -> palette.card.copy(alpha = cfg.bgOpacity.coerceIn(0f, 0.85f))
     }
     val previewBorder = when (cfg.bgStyle) {
         WidgetBgStyle.SOLID -> palette.outline
@@ -315,11 +315,29 @@ fun WidgetEditorSheet(
                                 MonoPillChip(
                                     label = bg.label,
                                     selected = cfg.bgStyle == bg,
-                                    onClick = { push { it.copy(bgStyle = bg) } },
+                                    onClick = {
+                                        val autoAlpha = when (bg) {
+                                            WidgetBgStyle.TRANSPARENT -> 0f
+                                            WidgetBgStyle.OUTLINE -> 0.1f
+                                            WidgetBgStyle.SOLID -> 0.92f
+                                        }
+                                        push { it.copy(bgStyle = bg, bgOpacity = autoAlpha) }
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
                         }
+                        Text("BACKGROUND OPACITY · ${(cfg.bgOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                        Slider(
+                            value = cfg.bgOpacity.coerceIn(0f, 1f),
+                            onValueChange = { v -> push { it.copy(bgOpacity = v) } },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = palette.onSurface,
+                                activeTrackColor = palette.onSurface,
+                                inactiveTrackColor = palette.outline
+                            )
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             FontChoice.entries.forEach { f ->
                                 MonoPillChip(

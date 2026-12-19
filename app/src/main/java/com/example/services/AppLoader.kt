@@ -9,26 +9,36 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.os.Build
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
 import android.provider.ContactsContract
 import android.provider.Settings
+import android.util.LruCache
 import androidx.core.content.ContextCompat
 import com.example.data.AppInfo
 import com.example.data.AppShortcutItem
 import com.example.data.ContactResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
-/** Loads installed launchable apps across personal & work profiles with bitmap caching for 120Hz scrolling. */
+/** Loads installed launchable apps across personal & work profiles with LRU bitmap & monochrome glyph caching for 120Hz scrolling. */
 class AppLoader(private val context: Context) {
     private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
     private val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
-    private val iconCache = ConcurrentHashMap<String, Bitmap>()
+    private val iconCache = object : LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val glyphCache = object : LruCache<String, Bitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
 
     suspend fun loadInstalledApps(includeUsage: Boolean = true): List<AppInfo> = withContext(Dispatchers.IO) {
         val usageMap = if (includeUsage) loadUsageTimes() else emptyMap()
@@ -47,9 +57,15 @@ class AppLoader(private val context: Context) {
                 val pkg = info.applicationInfo.packageName
                 if (pkg == context.packageName) return@forEach
                 val key = "$pkg|$serial"
-                val icon = iconCache[key] ?: runCatching {
+                var drawable: Drawable? = null
+                val icon = iconCache.get(key) ?: runCatching {
                     val d = info.getBadgedIcon(0)
-                    drawableToBitmap(d, 128).also { iconCache[key] = it }
+                    drawable = d
+                    drawableToBitmap(d, 192).also { iconCache.put(key, it) }
+                }.getOrNull()
+                val glyph = glyphCache.get(key) ?: runCatching {
+                    val d = drawable ?: info.getBadgedIcon(0)
+                    extractMonochromeGlyph(d, icon, 128)?.also { glyphCache.put(key, it) }
                 }.getOrNull()
                 val installMs = runCatching {
                     context.packageManager.getPackageInfo(pkg, 0).firstInstallTime
@@ -64,6 +80,7 @@ class AppLoader(private val context: Context) {
                         userSerial = serial,
                         isWorkProfile = isWork,
                         icon = icon,
+                        monochromeGlyph = glyph,
                         usageTimeMs = usageMap[pkg] ?: 0L,
                         installTimeMs = installMs
                     )
@@ -74,7 +91,9 @@ class AppLoader(private val context: Context) {
     }
 
     fun clearCacheForPackage(packageName: String) {
-        iconCache.keys.removeAll { it.startsWith("$packageName|") }
+        val prefix = "$packageName|"
+        iconCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { iconCache.remove(it) }
+        glyphCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { glyphCache.remove(it) }
     }
 
     fun launchApp(app: AppInfo): Boolean {
@@ -219,5 +238,101 @@ class AppLoader(private val context: Context) {
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)
         return bitmap
+    }
+
+    /**
+     * Extracts the app's native Android 13+ adaptive monochrome layer when available.
+     * Falls back to a single-color alpha mask from an adaptive foreground or luminance threshold
+     * so every icon renders as a crisp centered glyph inside the Nothing-style circle.
+     */
+    private fun extractMonochromeGlyph(drawable: Drawable, fallbackBitmap: Bitmap?, sizePx: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && drawable is AdaptiveIconDrawable) {
+            drawable.monochrome?.let { mono ->
+                val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                val pad = (sizePx * -0.18f).toInt()
+                mono.mutate().apply {
+                    colorFilter = PorterDuffColorFilter(AndroidColor.WHITE, PorterDuff.Mode.SRC_IN)
+                    setBounds(pad, pad, sizePx - pad, sizePx - pad)
+                    draw(canvas)
+                }
+                if (hasVisiblePixels(bmp)) return bmp
+            }
+            drawable.foreground?.let { fg ->
+                val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                val pad = (sizePx * -0.16f).toInt()
+                fg.mutate().apply {
+                    setBounds(pad, pad, sizePx - pad, sizePx - pad)
+                    draw(canvas)
+                }
+                return convertBitmapToWhiteSilhouette(bmp)
+            }
+        }
+        return fallbackBitmap?.let { src ->
+            val scaled = Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
+            convertBitmapToWhiteSilhouette(scaled)
+        }
+    }
+
+    private fun convertBitmapToWhiteSilhouette(src: Bitmap): Bitmap? {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        var opaqueCount = 0
+        var brightSum = 0L
+        for (p in pixels) {
+            val a = (p ushr 24) and 0xFF
+            if (a > 120) {
+                opaqueCount++
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                brightSum += (r * 30 + g * 59 + b * 11) / 100
+            }
+        }
+        if (opaqueCount == 0) return null
+        val avgLum = (brightSum / opaqueCount).toInt()
+        val out = IntArray(w * h)
+        val isFilledSquare = opaqueCount > (w * h * 0.80f)
+        var drawn = 0
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val a = (p ushr 24) and 0xFF
+            if (a < 48) {
+                out[i] = AndroidColor.TRANSPARENT
+                continue
+            }
+            val r = (p ushr 16) and 0xFF
+            val g = (p ushr 8) and 0xFF
+            val b = p and 0xFF
+            val lum = (r * 30 + g * 59 + b * 11) / 100
+            val keep = if (isFilledSquare) {
+                val dist = kotlin.math.abs(lum - avgLum)
+                dist > 38
+            } else {
+                true
+            }
+            if (keep) {
+                val alpha = if (isFilledSquare) a.coerceAtLeast(210) else a
+                out[i] = (alpha shl 24) or 0x00FFFFFF
+                drawn++
+            } else {
+                out[i] = AndroidColor.TRANSPARENT
+            }
+        }
+        if (drawn < (w * h * 0.015f)) return null
+        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun hasVisiblePixels(bmp: Bitmap): Boolean {
+        val step = (bmp.width / 16).coerceAtLeast(1)
+        for (y in 0 until bmp.height step step) {
+            for (x in 0 until bmp.width step step) {
+                if ((bmp.getPixel(x, y) ushr 24) > 80) return true
+            }
+        }
+        return false
     }
 }

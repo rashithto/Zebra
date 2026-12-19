@@ -81,8 +81,11 @@ import com.example.data.SearchBarPosition
 import com.example.data.SurfaceStyle
 import com.example.data.ThemePreset
 import com.example.data.TileShapeStyle
+import com.example.data.WidgetBgStyle
 import com.example.data.deserializeGestureMap
 import com.example.data.serializeGestureMap
+import com.example.services.IconPackInfo
+import com.example.services.SystemControlHelper
 import com.example.ui.components.AccentColorWheelPicker
 import com.example.ui.components.DotGridBackground
 import com.example.ui.components.DotMatrixText
@@ -106,6 +109,9 @@ fun CustomizationScreen(
     allApps: List<AppInfo>,
     customThemePresets: List<ThemePreset>,
     layoutProfiles: List<LayoutProfile>,
+    availableIconPacks: List<IconPackInfo> = emptyList(),
+    onSelectIconPack: (String?) -> Unit = {},
+    onApplyWallpaperColors: () -> Unit = {},
     onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
     onApplyThemePreset: (ThemePreset) -> Unit,
     onSaveThemePreset: (String) -> Unit,
@@ -190,7 +196,11 @@ fun CustomizationScreen(
                 backgroundColor = palette.card
             ) {
                 Box(modifier = Modifier.padding(14.dp)) {
-                    DotGridBackground(modifier = Modifier.matchParentSize(), dotColor = palette.dotSubtle.copy(alpha = 0.6f))
+                    DotGridBackground(
+                        modifier = Modifier.matchParentSize(),
+                        dotColor = palette.dotSubtle.copy(alpha = (settings.dotGridOpacity * 0.85f).coerceIn(0f, 1f)),
+                        spacing = settings.dotGridSpacingDp.coerceIn(10, 40).dp
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -274,12 +284,24 @@ fun CustomizationScreen(
                                 MonoPillChip(s.label, selected = settings.surfaceStyle == s, onClick = { onUpdateSettings { it.copy(surfaceStyle = s) } }, modifier = Modifier.weight(1f))
                             }
                         }
+                        FlatCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CustomSwitchRow(
+                                    title = "Wallpaper-aware colors",
+                                    subtitle = "Extract accent & tint colors from your current wallpaper",
+                                    checked = settings.wallpaperColorsEnabled
+                                ) { enabled ->
+                                    if (enabled) onApplyWallpaperColors()
+                                    else onUpdateSettings { s -> s.copy(wallpaperColorsEnabled = false) }
+                                }
+                            }
+                        }
                         SectionHeader("ACCENT COLOR")
                         FlatCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 AccentColorWheelPicker(
                                     selectedColorHex = settings.accentColorHex,
-                                    onColorSelected = { hex -> onUpdateSettings { it.copy(accentColorHex = hex) } }
+                                    onColorSelected = { hex -> onUpdateSettings { it.copy(accentColorHex = hex, wallpaperColorsEnabled = false) } }
                                 )
                             }
                         }
@@ -323,6 +345,15 @@ fun CustomizationScreen(
                         CustomSliderCard("OUTLINE THICKNESS · ${String.format("%.1f", settings.outlineThicknessDp)}dp", settings.outlineThicknessDp, 0f..3f) {
                             onUpdateSettings { s -> s.copy(outlineThicknessDp = it) }
                         }
+                        CustomSliderCard("WALLPAPER OVERLAY OPACITY · ${(settings.homeBgOpacity * 100).toInt()}%", settings.homeBgOpacity, 0f..1f) {
+                            onUpdateSettings { s -> s.copy(homeBgOpacity = it) }
+                        }
+                        CustomSliderCard("DOT GRID OPACITY · ${(settings.dotGridOpacity * 100).toInt()}%", settings.dotGridOpacity, 0f..1f) {
+                            onUpdateSettings { s -> s.copy(dotGridOpacity = it) }
+                        }
+                        CustomSliderCard("DOT GRID SPACING · ${settings.dotGridSpacingDp}dp", settings.dotGridSpacingDp.toFloat(), 12f..32f) {
+                            onUpdateSettings { s -> s.copy(dotGridSpacingDp = it.toInt()) }
+                        }
                         ResetSectionButton("THEME") { onResetSection("THEME") }
                     }
 
@@ -336,10 +367,38 @@ fun CustomizationScreen(
                         CustomSliderCard("ICON SIZE · ${settings.iconSizeDp}dp", settings.iconSizeDp.toFloat(), 36f..72f) {
                             onUpdateSettings { s -> s.copy(iconSizeDp = it.toInt()) }
                         }
+                        CustomSliderCard("ICON FILL ZOOM · ${(settings.iconScale * 100).toInt()}%", settings.iconScale, 0.75f..1.35f) {
+                            onUpdateSettings { s -> s.copy(iconScale = it) }
+                        }
+                        CustomSliderCard("ICON PADDING · ${settings.iconPaddingDp}dp", settings.iconPaddingDp.toFloat(), 0f..12f) {
+                            onUpdateSettings { s -> s.copy(iconPaddingDp = it.toInt()) }
+                        }
+                        CustomSliderCard("MONO CONTRAST · ${String.format("%.2f", settings.iconContrast)}", settings.iconContrast, 0.8f..1.8f) {
+                            onUpdateSettings { s -> s.copy(iconContrast = it) }
+                        }
                         FlatCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CustomSwitchRow("Monochrome icons", "Toggle off for original icons", settings.monochromeIcons) {
                                     onUpdateSettings { s -> s.copy(monochromeIcons = it) }
+                                }
+                                CustomSwitchRow("Tinted icons", "Apply one tint color across all icons", settings.iconTintEnabled) {
+                                    onUpdateSettings { s -> s.copy(iconTintEnabled = it) }
+                                }
+                                if (settings.iconTintEnabled) {
+                                    Text("TINT COLOR", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                                    AccentColorWheelPicker(
+                                        selectedColorHex = settings.iconTintColorHex,
+                                        onColorSelected = { hex -> onUpdateSettings { it.copy(iconTintColorHex = hex) } }
+                                    )
+                                    Text("TINT STRENGTH · ${(settings.iconTintStrength * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                                    Slider(
+                                        value = settings.iconTintStrength,
+                                        onValueChange = { onUpdateSettings { s -> s.copy(iconTintStrength = it) } },
+                                        valueRange = 0.1f..1f
+                                    )
+                                }
+                                CustomSwitchRow("Icon outline ring", "Subtle border around monochrome icons", settings.iconBorderEnabled) {
+                                    onUpdateSettings { s -> s.copy(iconBorderEnabled = it) }
                                 }
                                 CustomSwitchRow("Show home labels", "App & folder names under icons", settings.showLabelsOnHome) {
                                     onUpdateSettings { s -> s.copy(showLabelsOnHome = it) }
@@ -353,6 +412,28 @@ fun CustomizationScreen(
                                     }
                                 }
                             }
+                        }
+                        SectionHeader("ICON PACKS")
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MonoPillChip(
+                                label = "Default",
+                                selected = settings.selectedIconPackPackage.isNullOrBlank(),
+                                onClick = { onSelectIconPack(null) }
+                            )
+                            availableIconPacks.forEach { pack ->
+                                MonoPillChip(
+                                    label = pack.label.take(14),
+                                    selected = settings.selectedIconPackPackage == pack.packageName,
+                                    onClick = { onSelectIconPack(pack.packageName) }
+                                )
+                            }
+                        }
+                        if (availableIconPacks.isEmpty()) {
+                            Text(
+                                "Install any ADW/Nova/Lawnchair-compatible icon pack to pick it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted
+                            )
                         }
                         SectionHeader("NOTIFICATION BADGE")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -437,9 +518,56 @@ fun CustomizationScreen(
                         }
                         FlatCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("DEFAULT WIDGET BACKGROUND", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    WidgetBgStyle.entries.forEach { bg ->
+                                        MonoPillChip(
+                                            bg.label,
+                                            selected = settings.widgetDefaultBgStyle == bg,
+                                            onClick = {
+                                                val alpha = when (bg) {
+                                                    WidgetBgStyle.TRANSPARENT -> 0f
+                                                    WidgetBgStyle.OUTLINE -> 0f
+                                                    WidgetBgStyle.SOLID -> 0.92f
+                                                }
+                                                onUpdateSettings { it.copy(widgetDefaultBgStyle = bg, widgetTransparency = alpha) }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                                Text("WIDGET OPACITY · ${(settings.widgetTransparency * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                                Slider(
+                                    value = settings.widgetTransparency,
+                                    onValueChange = { onUpdateSettings { s -> s.copy(widgetTransparency = it) } },
+                                    valueRange = 0f..1f
+                                )
+                                CustomSwitchRow("Top Control Panel pull handle", "Pull or tap below status bar to open Launch Control Panel", settings.showPullHandle) { onUpdateSettings { s -> s.copy(showPullHandle = it) } }
+                                CustomSwitchRow("Bottom gesture bar", "Swipe up drawer, down panel, left/right pages, double-tap lock", settings.showGesturePill) { onUpdateSettings { s -> s.copy(showGesturePill = it) } }
                                 CustomSwitchRow("Lock layout", "Prevent accidental drags and edits", settings.lockLayout) { onUpdateSettings { s -> s.copy(lockLayout = it) } }
                                 CustomSwitchRow("Hide status bar", "Immersive home screen top edge", settings.hideStatusBar) { onUpdateSettings { s -> s.copy(hideStatusBar = it) } }
                                 CustomSwitchRow("Hide navigation bar", "Immersive bottom gesture bar", settings.hideNavBar) { onUpdateSettings { s -> s.copy(hideNavBar = it) } }
+                            }
+                        }
+                        FlatCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            borderColor = palette.outline,
+                            onClick = { SystemControlHelper.openSystemPanel(context, "system_navigation") }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                    Text("SYSTEM NAVIGATION → GESTURES", style = MaterialTheme.typography.labelLarge, color = palette.onSurface)
+                                    Text(
+                                        "Android restricts apps from switching navigation mode directly. Tap to open HyperOS / System Navigation settings and pick Gestures.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.muted
+                                    )
+                                }
+                                Text("OPEN", style = MaterialTheme.typography.labelMedium, color = palette.accent)
                             }
                         }
                         ResetSectionButton("HOME") { onResetSection("HOME") }
@@ -506,7 +634,20 @@ fun CustomizationScreen(
                                                     } else {
                                                         val next = gestureMap.toMutableMap()
                                                         next[g] = GestureBinding(act)
-                                                        onUpdateSettings { it.copy(gestureMapJson = serializeGestureMap(next)) }
+                                                        onUpdateSettings { s ->
+                                                            val syncedSwipe = if (g == GestureType.SWIPE_DOWN) {
+                                                                when (act) {
+                                                                    GestureAction.CONTROL_PANEL -> com.example.data.SwipeDownAction.CONTROL_PANEL
+                                                                    GestureAction.NOTIFICATION_SHADE -> com.example.data.SwipeDownAction.NOTIFICATION_SHADE
+                                                                    GestureAction.NOTHING -> com.example.data.SwipeDownAction.NOTHING
+                                                                    else -> s.swipeDownAction
+                                                                }
+                                                            } else s.swipeDownAction
+                                                            s.copy(
+                                                                swipeDownAction = syncedSwipe,
+                                                                gestureMapJson = serializeGestureMap(next)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             )
@@ -522,6 +663,13 @@ fun CustomizationScreen(
                         SectionHeader("CONTROL PANEL", accentDot = true)
                         FlatCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CustomSwitchRow(
+                                    title = "Split Notifications & Control Panel",
+                                    subtitle = "Left swipe down opens Notifications, right opens Control Panel",
+                                    checked = settings.panelSplitMode
+                                ) {
+                                    onUpdateSettings { s -> s.copy(panelSplitMode = it) }
+                                }
                                 CustomSwitchRow("Use accent red for active tiles", "Highlight active toggles in accent color", settings.panelActiveUseAccent) {
                                     onUpdateSettings { s -> s.copy(panelActiveUseAccent = it) }
                                 }

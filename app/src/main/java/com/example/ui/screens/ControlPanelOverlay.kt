@@ -105,6 +105,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import com.example.data.ActiveOverlay
 import com.example.data.ControlTileEntity
 import com.example.data.ControlTileType
@@ -114,14 +120,27 @@ import com.example.data.NotificationEntry
 import com.example.data.PanelTileSize
 import com.example.data.PermissionKind
 import com.example.data.ThemeMode
+import com.example.services.BluetoothHelper
+import com.example.services.BtDeviceItem
 import com.example.services.LaunchNotificationListenerService
 import com.example.services.PermissionHelper
+import com.example.services.PrivacyState
 import com.example.services.SystemControlHelper
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Hearing
+import androidx.compose.material.icons.outlined.NoiseControlOff
+import androidx.compose.material.icons.outlined.SpatialAudioOff
 import com.example.ui.components.DotGridBackground
 import com.example.ui.components.DotMatrixText
 import com.example.ui.components.FlatCard
+import com.example.ui.components.FrostedCard
 import com.example.ui.components.MonoPillChip
+import com.example.ui.components.NothingToggleSwitch
 import com.example.ui.components.SectionHeader
+import com.example.ui.theme.DotoFontFamily
+import com.example.ui.theme.GeistFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LaunchTokens
 import com.example.ui.theme.SpaceMonoFontFamily
 import kotlinx.coroutines.delay
@@ -235,6 +254,9 @@ fun ControlPanelOverlay(
     notifications: List<NotificationEntry>,
     batteryInfo: Pair<Int, Boolean>,
     settings: LauncherSettings,
+    initialTab: String = "CONTROLS",
+    privacyState: PrivacyState = PrivacyState(),
+    onShowMessage: (String) -> Unit = {},
     onToggleTorch: () -> Unit,
     onToggleTheme: () -> Unit,
     onSaveTiles: (List<ControlTileEntity>) -> Unit,
@@ -247,9 +269,11 @@ fun ControlPanelOverlay(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
 
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var editing by remember { mutableStateOf(false) }
     var items by remember(settings.panelLayoutJson) { mutableStateOf(parsePanelLayout(settings.panelLayoutJson)) }
     var showAddTray by remember { mutableStateOf(false) }
+    var showBluetoothSheet by remember { mutableStateOf(false) }
     var sizeMenuTarget by remember { mutableStateOf<PanelItem?>(null) }
 
     var dndOn by remember { mutableStateOf(SystemControlHelper.isDndEnabled(context)) }
@@ -320,7 +344,7 @@ fun ControlPanelOverlay(
             }
             ControlTileType.DARK_MODE -> onToggleTheme()
             ControlTileType.WIFI -> SystemControlHelper.openSystemPanel(context, "wifi")
-            ControlTileType.BLUETOOTH -> SystemControlHelper.openSystemPanel(context, "bluetooth")
+            ControlTileType.BLUETOOTH -> showBluetoothSheet = true
             ControlTileType.AIRPLANE -> SystemControlHelper.openSystemPanel(context, "airplane")
             ControlTileType.MOBILE_DATA -> SystemControlHelper.openSystemPanel(context, "data")
             ControlTileType.LOCATION -> SystemControlHelper.openSystemPanel(context, "location")
@@ -365,13 +389,14 @@ fun ControlPanelOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background.copy(alpha = 0.98f))
+            .background(palette.frostedSheet.copy(alpha = 0.90f))
+            .clickable(onClick = onClose)
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         DotGridBackground(
             modifier = Modifier.fillMaxSize(),
-            dotColor = if (editing) palette.onSurface.copy(alpha = 0.14f) else palette.dotSubtle
+            dotColor = if (editing) palette.onSurface.copy(alpha = 0.14f) else palette.dotSubtle.copy(alpha = 0.28f)
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -382,9 +407,20 @@ fun ControlPanelOverlay(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header: Dot-Matrix Clock, Battery, Edit / Add / Reset / Settings
+                // Header: Dot-Matrix Clock, Battery, Privacy Dots, Edit / Settings
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragStart = { swipeCloseAccum = 0f },
+                                onDragEnd = {
+                                    if (swipeCloseAccum < -42f) onClose()
+                                    swipeCloseAccum = 0f
+                                },
+                                onVerticalDrag = { _, dy -> swipeCloseAccum += dy }
+                            )
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -409,11 +445,15 @@ fun ControlPanelOverlay(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text("$pct%", style = MaterialTheme.typography.labelMedium, color = if (pct <= 20) palette.accent else palette.onSurface)
+                            if (privacyState.anyActive) {
+                                Spacer(Modifier.width(4.dp))
+                                PrivacyDotsBadge(privacyState = privacyState)
+                            }
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (editing) {
+                        if (editing && activeTab == "CONTROLS") {
                             CircularHeaderButton(
                                 icon = Icons.Outlined.Add,
                                 description = "Add tile",
@@ -431,16 +471,18 @@ fun ControlPanelOverlay(
                                 modifier = Modifier.testTag("control_done_button")
                             )
                         } else {
-                            CircularHeaderButton(
-                                icon = Icons.Outlined.Edit,
-                                description = "Edit Quick Settings",
-                                active = false,
-                                onClick = {
-                                    tickHaptic()
-                                    editing = true
-                                },
-                                modifier = Modifier.testTag("control_edit_button")
-                            )
+                            if (activeTab == "CONTROLS") {
+                                CircularHeaderButton(
+                                    icon = Icons.Outlined.Edit,
+                                    description = "Edit Quick Settings",
+                                    active = false,
+                                    onClick = {
+                                        tickHaptic()
+                                        editing = true
+                                    },
+                                    modifier = Modifier.testTag("control_edit_button")
+                                )
+                            }
                             CircularHeaderButton(
                                 icon = Icons.Outlined.Settings,
                                 description = "Settings",
@@ -450,6 +492,32 @@ fun ControlPanelOverlay(
                         }
                     }
                 }
+
+                // Segmented switcher when split mode or user wants focused shade
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MonoPillChip(
+                        label = "CONTROLS",
+                        selected = activeTab == "CONTROLS",
+                        useAccent = activeTab == "CONTROLS" && settings.panelActiveUseAccent,
+                        onClick = { activeTab = "CONTROLS" },
+                        modifier = Modifier.weight(1f).testTag("panel_tab_controls")
+                    )
+                    MonoPillChip(
+                        label = if (notifications.isEmpty()) "NOTIFICATIONS" else "NOTIFS · ${notifications.size}",
+                        selected = activeTab == "NOTIFICATIONS",
+                        useAccent = activeTab == "NOTIFICATIONS" && settings.panelActiveUseAccent,
+                        onClick = {
+                            editing = false
+                            activeTab = "NOTIFICATIONS"
+                        },
+                        modifier = Modifier.weight(1f).testTag("panel_tab_notifications")
+                    )
+                }
+
+                if (activeTab == "CONTROLS") {
 
                 // Edit Mode helper strip with Reset
                 AnimatedVisibility(visible = editing, enter = fadeIn(), exit = fadeOut()) {
@@ -508,7 +576,7 @@ fun ControlPanelOverlay(
                             val active = isTileActive(item.type)
                             val activeBg = if (useAccentActive) palette.accent else palette.inverseSurface
                             val activeFg = if (useAccentActive) Color.White else palette.onInverseSurface
-                            val bg by animateColorAsState(if (active) activeBg else palette.card, spring(stiffness = Spring.StiffnessMedium), label = "tbg")
+                            val bg by animateColorAsState(if (active) activeBg else palette.frostedCard, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium), label = "tbg")
                             val fg = if (active) activeFg else palette.onSurface
 
                             var dragAccumX by remember(item.type) { mutableFloatStateOf(0f) }
@@ -566,8 +634,8 @@ fun ControlPanelOverlay(
                                     shape = RoundedCornerShape(cornerDp),
                                     color = bg,
                                     border = BorderStroke(
-                                        palette.outlineThickness.coerceAtLeast(1.dp),
-                                        if (editing) palette.accent else if (active) bg else palette.outline
+                                        1.dp,
+                                        if (editing) palette.accent else if (active) bg else palette.frostedOutline
                                     ),
                                     shadowElevation = 0.dp,
                                     modifier = Modifier.fillMaxSize()
@@ -683,6 +751,9 @@ fun ControlPanelOverlay(
                     }
                 }
 
+                } // end CONTROLS tab
+
+                if (!settings.panelSplitMode || activeTab == "NOTIFICATIONS") {
                 // Live Notification Panel
                 SectionHeader(
                     title = if (notifications.isEmpty()) "NOTIFICATIONS" else "NOTIFICATIONS · ${notifications.size}",
@@ -703,7 +774,7 @@ fun ControlPanelOverlay(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.muted,
                                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
-                                    PermissionHelper.expandNotificationShade(context)
+                                    PermissionHelper.expandNotificationShade(context, userExplicitlyRequested = true)
                                     onClose()
                                 }.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
@@ -754,6 +825,7 @@ fun ControlPanelOverlay(
                         }
                     }
                 }
+                } // end NOTIFICATIONS conditional
                 Spacer(Modifier.height(10.dp))
             }
 
@@ -856,6 +928,365 @@ fun ControlPanelOverlay(
                     }
                 }
             }
+        }
+
+        if (showBluetoothSheet) {
+            BluetoothDevicesSheet(
+                onShowMessage = onShowMessage,
+                onDismiss = { showBluetoothSheet = false }
+            )
+        }
+    }
+}
+
+@Composable
+fun PrivacyDotsBadge(privacyState: PrivacyState, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(LaunchTokens.palette.card)
+            .border(1.dp, LaunchTokens.palette.outline, RoundedCornerShape(50))
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (privacyState.cameraInUse) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF28C840)))
+        }
+        if (privacyState.micInUse) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFFF9F0A)))
+        }
+        if (privacyState.locationActive) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF4F8DFF)))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BluetoothDevicesSheet(
+    onShowMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val context = LocalContext.current
+    var hasBtPerm by remember { mutableStateOf(PermissionHelper.hasBluetooth(context)) }
+    var paired by remember(hasBtPerm) { mutableStateOf(BluetoothHelper.getPairedDevices(context)) }
+    val nearby by BluetoothHelper.nearbyDevices.collectAsState()
+    val scanning by BluetoothHelper.isScanning.collectAsState()
+
+    val btPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasBtPerm = PermissionHelper.hasBluetooth(context)
+        paired = BluetoothHelper.getPairedDevices(context)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { BluetoothHelper.stopDiscovery(context) }
+    }
+
+    var ancMode by remember { mutableStateOf("ANC") } // ANC | TRANSPARENCY | OFF
+    var ancLevel by remember { mutableStateOf("Mid") } // Low | Mid | High | Adaptive
+    val btEnabled = BluetoothHelper.isEnabled(context)
+
+    BasicAlertDialog(onDismissRequest = onDismiss) {
+        FrostedCard(
+            cornerRadius = 36.dp,
+            backgroundColor = palette.frostedSheet,
+            borderColor = palette.frostedOutline,
+            outlineWidth = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Header: "Connect" title in Geist + close
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Connect",
+                        fontFamily = GeistFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 24.sp,
+                        color = palette.onSurface
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close", tint = palette.onSurface)
+                    }
+                }
+
+                // Bluetooth toggle row
+                FrostedCard(
+                    cornerRadius = 24.dp,
+                    backgroundColor = palette.frostedCard,
+                    borderColor = palette.frostedOutline,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(CircleShape).background(if (btEnabled) palette.accent else palette.onSurface.copy(alpha = 0.10f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Outlined.Bluetooth, contentDescription = null, tint = if (btEnabled) Color.White else palette.onSurface, modifier = Modifier.size(18.dp))
+                            }
+                            Text("Bluetooth", fontFamily = GeistFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.onSurface)
+                        }
+                        NothingToggleSwitch(
+                            checked = btEnabled,
+                            onCheckedChange = { SystemControlHelper.openSystemPanel(context, "bluetooth") }
+                        )
+                    }
+                }
+
+                if (!hasBtPerm) {
+                    Text(
+                        "Grant Nearby Devices to list paired and nearby Bluetooth audio accessories here.",
+                        fontFamily = GeistFontFamily,
+                        fontSize = 13.sp,
+                        color = palette.muted
+                    )
+                    MonoPillChip(
+                        label = "Grant Nearby Devices",
+                        selected = true,
+                        useAccent = true,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                btPermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.BLUETOOTH_CONNECT,
+                                        Manifest.permission.BLUETOOTH_SCAN
+                                    )
+                                )
+                            } else {
+                                hasBtPerm = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    val featured = paired.firstOrNull { it.isConnected } ?: paired.firstOrNull()
+                    if (featured != null) {
+                        // Featured device card with chevron
+                        FrostedCard(
+                            cornerRadius = 24.dp,
+                            backgroundColor = palette.frostedCard,
+                            borderColor = palette.frostedOutline,
+                            onClick = { onShowMessage(BluetoothHelper.toggleDeviceConnection(context, featured)) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        modifier = Modifier.size(44.dp).clip(CircleShape).background(palette.onSurface.copy(alpha = 0.08f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.Headphones, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(22.dp))
+                                    }
+                                    Column {
+                                        Text(featured.name, fontFamily = GeistFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = if (featured.isConnected) "Connected · Tap to toggle" else "Paired · Tap to connect",
+                                            fontFamily = GeistFontFamily,
+                                            fontSize = 12.sp,
+                                            color = palette.muted
+                                        )
+                                    }
+                                }
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = palette.muted, modifier = Modifier.size(20.dp))
+                            }
+                        }
+
+                        // Noise control row (3 circles) + 4-segment bar (vendor-gated fallback note)
+                        if (featured.isConnected) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                listOf(
+                                    Triple("ANC", "Noise Cancellation", Icons.Outlined.SpatialAudioOff),
+                                    Triple("TRANS", "Transparency", Icons.Outlined.Hearing),
+                                    Triple("OFF", "Off", Icons.Outlined.NoiseControlOff)
+                                ).forEach { (id, desc, icon) ->
+                                    val sel = ancMode == id
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(CircleShape)
+                                                .background(if (sel) palette.accent else palette.frostedCard)
+                                                .border(1.dp, if (sel) palette.accent else palette.frostedOutline, CircleShape)
+                                                .clickable { ancMode = id },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(icon, contentDescription = desc, tint = if (sel) Color.White else palette.onSurface, modifier = Modifier.size(22.dp))
+                                        }
+                                        Text(
+                                            text = if (id == "ANC") "Cancel" else if (id == "TRANS") "Transp." else "Off",
+                                            fontFamily = GeistFontFamily,
+                                            fontSize = 11.sp,
+                                            color = palette.muted
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.frostedCard)
+                                    .border(1.dp, palette.frostedOutline, RoundedCornerShape(50))
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf("Low", "Mid", "High", "Adaptive").forEach { lvl ->
+                                    val sel = ancLevel == lvl
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (sel) palette.inverseSurface else Color.Transparent)
+                                            .clickable { ancLevel = lvl },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = lvl,
+                                            fontFamily = GeistFontFamily,
+                                            fontSize = 11.sp,
+                                            color = if (sel) palette.onInverseSurface else palette.muted,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Earbud battery L/R and live ANC require the manufacturer's proprietary Bluetooth profile.",
+                                fontFamily = GeistFontFamily,
+                                fontSize = 11.sp,
+                                color = palette.muted
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MonoPillChip(
+                            label = if (scanning) "Stop Scan" else "Scan Nearby",
+                            selected = scanning,
+                            useAccent = scanning,
+                            onClick = {
+                                if (scanning) BluetoothHelper.stopDiscovery(context)
+                                else BluetoothHelper.startDiscovery(context)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        MonoPillChip(
+                            label = "Refresh",
+                            selected = false,
+                            onClick = { paired = BluetoothHelper.getPairedDevices(context) }
+                        )
+                    }
+
+                    if (paired.size > 1) {
+                        Text("PAIRED DEVICES", fontFamily = GeistMonoFontFamily, fontSize = 11.sp, letterSpacing = 0.66.sp, color = palette.muted)
+                        paired.drop(1).forEach { dev ->
+                            BtDeviceRow(dev) {
+                                val msg = BluetoothHelper.toggleDeviceConnection(context, dev)
+                                onShowMessage(msg)
+                            }
+                        }
+                    } else if (paired.isEmpty()) {
+                        Text("No paired devices found.", fontFamily = GeistFontFamily, fontSize = 13.sp, color = palette.muted)
+                    }
+
+                    if (nearby.isNotEmpty() || scanning) {
+                        Text(
+                            if (scanning) "NEARBY (SCANNING...)" else "NEARBY",
+                            fontFamily = GeistMonoFontFamily,
+                            fontSize = 11.sp,
+                            letterSpacing = 0.66.sp,
+                            color = palette.muted
+                        )
+                        nearby.forEach { dev ->
+                            BtDeviceRow(dev) {
+                                val msg = BluetoothHelper.toggleDeviceConnection(context, dev)
+                                onShowMessage(msg)
+                            }
+                        }
+                    }
+                }
+
+                MonoPillChip(
+                    label = "Bluetooth settings",
+                    selected = false,
+                    onClick = {
+                        SystemControlHelper.openSystemPanel(context, "bluetooth")
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BtDeviceRow(item: BtDeviceItem, onClick: () -> Unit) {
+    val palette = LaunchTokens.palette
+    FlatCard(
+        cornerRadius = 18.dp,
+        backgroundColor = if (item.isConnected) palette.inverseSurface else palette.elevated,
+        borderColor = if (item.isConnected) palette.accent else palette.outline,
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    item.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (item.isConnected) palette.onInverseSurface else palette.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    when {
+                        item.isConnected -> "CONNECTED · TAP TO DISCONNECT"
+                        item.isPaired -> "PAIRED · TAP TO CONNECT"
+                        else -> "NEARBY · TAP TO PAIR"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (item.isConnected) palette.onInverseSurface.copy(alpha = 0.72f) else palette.muted
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(if (item.isConnected) palette.accent else palette.outline)
+            )
         }
     }
 }

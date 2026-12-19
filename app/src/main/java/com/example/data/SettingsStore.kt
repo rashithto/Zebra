@@ -15,7 +15,7 @@ private val Context.launchDataStore: DataStore<Preferences> by preferencesDataSt
 
 class SettingsStore(private val context: Context) {
     private object Keys {
-        val SETTINGS_JSON = stringPreferencesKey("settings_json_v2")
+        val SETTINGS_JSON = stringPreferencesKey("settings_json_v3")
         val WIDGET_CONFIGS_JSON = stringPreferencesKey("widget_configs_json")
         val WIDGET_PRESETS_JSON = stringPreferencesKey("widget_presets_json")
         val THEME_PRESETS_JSON = stringPreferencesKey("theme_presets_json")
@@ -80,11 +80,21 @@ class SettingsStore(private val context: Context) {
             put("themeMode", s.themeMode.name)
             put("surfaceStyle", s.surfaceStyle.name)
             put("accentColorHex", s.accentColorHex)
+            put("wallpaperColorsEnabled", s.wallpaperColorsEnabled)
             put("cornerRadiusDp", s.cornerRadiusDp)
             put("outlineThicknessDp", s.outlineThicknessDp.toDouble())
             put("iconSizeDp", s.iconSizeDp)
+            put("iconScale", s.iconScale.toDouble())
+            put("iconPaddingDp", s.iconPaddingDp)
+            put("iconBorderEnabled", s.iconBorderEnabled)
+            put("iconContrast", s.iconContrast.toDouble())
             put("iconShape", s.iconShape.name)
+            put("iconStyleMode", s.iconStyleMode.name)
             put("monochromeIcons", s.monochromeIcons)
+            put("iconTintEnabled", s.iconTintEnabled)
+            put("iconTintColorHex", s.iconTintColorHex)
+            put("iconTintStrength", s.iconTintStrength.toDouble())
+            s.selectedIconPackPackage?.let { put("selectedIconPackPackage", it) }
             put("showLabelsOnHome", s.showLabelsOnHome)
             put("labelSizeSp", s.labelSizeSp)
             put("labelFont", s.labelFont.name)
@@ -104,6 +114,17 @@ class SettingsStore(private val context: Context) {
             put("lockLayout", s.lockLayout)
             put("hideStatusBar", s.hideStatusBar)
             put("hideNavBar", s.hideNavBar)
+            put("showPullHandle", s.showPullHandle)
+            put("showGesturePill", s.showGesturePill)
+            put("showHomeSearchPill", s.showHomeSearchPill)
+            put("showTopStatusLine", s.showTopStatusLine)
+            put("textStatusShowDate", s.textStatusShowDate)
+            put("textStatusShowWeather", s.textStatusShowWeather)
+            put("textStatusShowEvent", s.textStatusShowEvent)
+            put("textStatusShowCountdown", s.textStatusShowCountdown)
+            put("homeBgOpacity", s.homeBgOpacity.toDouble())
+            put("dotGridOpacity", s.dotGridOpacity.toDouble())
+            put("dotGridSpacingDp", s.dotGridSpacingDp)
             put("drawerLayout", s.drawerLayout.name)
             put("drawerColumns", s.drawerColumns)
             put("drawerRailSide", s.drawerRailSide.name)
@@ -112,11 +133,17 @@ class SettingsStore(private val context: Context) {
             put("searchBarPosition", s.searchBarPosition.name)
             put("swipeDownAction", s.swipeDownAction.name)
             put("doubleTapToLock", s.doubleTapToLock)
+            put("doubleTapControlPanel", s.doubleTapControlPanel)
+            put("twoFingerSwipeDownPanel", s.twoFingerSwipeDownPanel)
+            put("controlPanelHintDismissed", s.controlPanelHintDismissed)
+            put("debugGestureToasts", s.debugGestureToasts)
             put("gestureSensitivity", s.gestureSensitivity.toDouble())
             put("gestureMapJson", s.gestureMapJson)
+            put("dynamicIslandJson", s.dynamicIslandJson)
             put("panelTileShape", s.panelTileShape.name)
             put("panelTileScale", s.panelTileScale.toDouble())
             put("panelColumns", s.panelColumns)
+            put("panelSplitMode", s.panelSplitMode)
             put("panelShowMediaCard", s.panelShowMediaCard)
             put("panelActiveUseAccent", s.panelActiveUseAccent)
             put("panelTileCornerDp", s.panelTileCornerDp)
@@ -137,6 +164,8 @@ class SettingsStore(private val context: Context) {
             put("weatherLon", s.weatherLon)
             put("weatherUseFahrenheit", s.weatherUseFahrenheit)
             put("weatherAutoLocation", s.weatherAutoLocation)
+            put("widgetDefaultBgStyle", s.widgetDefaultBgStyle.name)
+            put("widgetTransparency", s.widgetTransparency.toDouble())
             put("globalWidgetStyleJson", s.globalWidgetStyleJson)
         }.toString()
 
@@ -145,20 +174,30 @@ class SettingsStore(private val context: Context) {
             return runCatching {
                 val o = JSONObject(raw)
                 LauncherSettings(
-                    themeMode = enumOr(o.optString("themeMode"), ThemeMode.DARK),
-                    surfaceStyle = enumOr(o.optString("surfaceStyle"), SurfaceStyle.PURE_BLACK),
+                    themeMode = enumOr(o.optString("themeMode"), ThemeMode.SYSTEM),
+                    surfaceStyle = enumOr(o.optString("surfaceStyle"), SurfaceStyle.AUTO),
                     accentColorHex = o.optLong("accentColorHex", 0xFFD71921),
-                    cornerRadiusDp = o.optInt("cornerRadiusDp", 26).coerceIn(4, 40),
+                    wallpaperColorsEnabled = o.optBoolean("wallpaperColorsEnabled", true),
+                    cornerRadiusDp = o.optInt("cornerRadiusDp", 24).coerceIn(4, 40),
                     outlineThicknessDp = o.optDouble("outlineThicknessDp", 1.0).toFloat().coerceIn(0f, 3.0f),
-                    iconSizeDp = o.optInt("iconSizeDp", 54).coerceIn(36, 72),
+                    iconSizeDp = o.optInt("iconSizeDp", 58).coerceIn(36, 76),
+                    iconScale = o.optDouble("iconScale", 1.0).toFloat().coerceIn(0.75f, 1.35f),
+                    iconPaddingDp = o.optInt("iconPaddingDp", 0).coerceIn(0, 12),
+                    iconBorderEnabled = o.optBoolean("iconBorderEnabled", true),
+                    iconContrast = o.optDouble("iconContrast", 1.25).toFloat().coerceIn(0.8f, 1.8f),
                     iconShape = enumOr(o.optString("iconShape"), IconShapeStyle.CIRCLE),
+                    iconStyleMode = enumOr(o.optString("iconStyleMode"), IconStyleMode.TINTED),
                     monochromeIcons = o.optBoolean("monochromeIcons", true),
-                    showLabelsOnHome = o.optBoolean("showLabelsOnHome", true),
+                    iconTintEnabled = o.optBoolean("iconTintEnabled", true),
+                    iconTintColorHex = o.optLong("iconTintColorHex", 0xFFF1F1EC),
+                    iconTintStrength = o.optDouble("iconTintStrength", 0.72).toFloat().coerceIn(0f, 1f),
+                    selectedIconPackPackage = if (o.has("selectedIconPackPackage") && !o.isNull("selectedIconPackPackage")) o.optString("selectedIconPackPackage").takeIf { it.isNotBlank() } else null,
+                    showLabelsOnHome = o.optBoolean("showLabelsOnHome", false),
                     labelSizeSp = o.optInt("labelSizeSp", 11).coerceIn(8, 16),
                     labelFont = enumOr(o.optString("labelFont"), FontChoice.SANS),
                     showNotificationDots = o.optBoolean("showNotificationDots", true),
-                    notificationBadgeStyle = enumOr(o.optString("notificationBadgeStyle"), DotBadgeStyle.NUMBER),
-                    notificationBadgeColorHex = if (o.has("notificationBadgeColorHex") && !o.isNull("notificationBadgeColorHex")) o.getLong("notificationBadgeColorHex") else null,
+                    notificationBadgeStyle = enumOr(o.optString("notificationBadgeStyle"), DotBadgeStyle.DOT),
+                    notificationBadgeColorHex = if (o.has("notificationBadgeColorHex") && !o.isNull("notificationBadgeColorHex")) o.getLong("notificationBadgeColorHex") else 0xFFA8A878,
                     clockFont = enumOr(o.optString("clockFont"), FontChoice.DOT_MATRIX),
                     widgetFont = enumOr(o.optString("widgetFont"), FontChoice.DOT_MATRIX),
                     fontScale = enumOr(o.optString("fontScale"), FontScaleChoice.NORMAL),
@@ -172,23 +211,40 @@ class SettingsStore(private val context: Context) {
                     lockLayout = o.optBoolean("lockLayout", false),
                     hideStatusBar = o.optBoolean("hideStatusBar", false),
                     hideNavBar = o.optBoolean("hideNavBar", false),
+                    showPullHandle = o.optBoolean("showPullHandle", true),
+                    showGesturePill = o.optBoolean("showGesturePill", true),
+                    showHomeSearchPill = o.optBoolean("showHomeSearchPill", true),
+                    showTopStatusLine = o.optBoolean("showTopStatusLine", true),
+                    textStatusShowDate = o.optBoolean("textStatusShowDate", true),
+                    textStatusShowWeather = o.optBoolean("textStatusShowWeather", true),
+                    textStatusShowEvent = o.optBoolean("textStatusShowEvent", true),
+                    textStatusShowCountdown = o.optBoolean("textStatusShowCountdown", true),
+                    homeBgOpacity = o.optDouble("homeBgOpacity", 0.0).toFloat().coerceIn(0f, 1f),
+                    dotGridOpacity = o.optDouble("dotGridOpacity", 0.28).toFloat().coerceIn(0f, 1f),
+                    dotGridSpacingDp = o.optInt("dotGridSpacingDp", 18).coerceIn(12, 32),
                     drawerLayout = enumOr(o.optString("drawerLayout"), DrawerLayout.GRID),
                     drawerColumns = o.optInt("drawerColumns", 4).coerceIn(3, 8),
                     drawerRailSide = enumOr(o.optString("drawerRailSide"), DrawerRailSide.RIGHT),
-                    drawerBackgroundStyle = enumOr(o.optString("drawerBackgroundStyle"), DrawerBackgroundStyle.SOLID),
+                    drawerBackgroundStyle = enumOr(o.optString("drawerBackgroundStyle"), DrawerBackgroundStyle.BLUR),
                     drawerSort = enumOr(o.optString("drawerSort"), DrawerSort.NAME),
-                    searchBarPosition = enumOr(o.optString("searchBarPosition"), SearchBarPosition.TOP),
+                    searchBarPosition = enumOr(o.optString("searchBarPosition"), SearchBarPosition.BOTTOM),
                     swipeDownAction = enumOr(o.optString("swipeDownAction"), SwipeDownAction.CONTROL_PANEL),
                     doubleTapToLock = o.optBoolean("doubleTapToLock", true),
+                    doubleTapControlPanel = o.optBoolean("doubleTapControlPanel", false),
+                    twoFingerSwipeDownPanel = o.optBoolean("twoFingerSwipeDownPanel", true),
+                    controlPanelHintDismissed = o.optBoolean("controlPanelHintDismissed", false),
+                    debugGestureToasts = o.optBoolean("debugGestureToasts", true),
                     gestureSensitivity = o.optDouble("gestureSensitivity", 0.5).toFloat().coerceIn(0.15f, 1.0f),
                     gestureMapJson = o.optString("gestureMapJson", serializeGestureMap(defaultGestureMap())),
+                    dynamicIslandJson = o.optString("dynamicIslandJson", ""),
                     panelTileShape = enumOr(o.optString("panelTileShape"), TileShapeStyle.PILL),
                     panelTileScale = o.optDouble("panelTileScale", 1.0).toFloat().coerceIn(0.8f, 1.25f),
                     panelColumns = o.optInt("panelColumns", 4).coerceIn(3, 5),
+                    panelSplitMode = o.optBoolean("panelSplitMode", false),
                     panelShowMediaCard = o.optBoolean("panelShowMediaCard", true),
-                    panelActiveUseAccent = o.optBoolean("panelActiveUseAccent", false),
-                    panelTileCornerDp = o.optInt("panelTileCornerDp", 26).coerceIn(8, 38),
-                    panelTileSpacingDp = o.optInt("panelTileSpacingDp", 10).coerceIn(4, 20),
+                    panelActiveUseAccent = o.optBoolean("panelActiveUseAccent", true),
+                    panelTileCornerDp = o.optInt("panelTileCornerDp", 24).coerceIn(8, 38),
+                    panelTileSpacingDp = o.optInt("panelTileSpacingDp", 12).coerceIn(4, 20),
                     panelLayoutJson = o.optString("panelLayoutJson", ""),
                     hapticFeedback = o.optBoolean("hapticFeedback", true),
                     hapticStrength = enumOr(o.optString("hapticStrength"), HapticStrength.LIGHT),
@@ -205,6 +261,8 @@ class SettingsStore(private val context: Context) {
                     weatherLon = o.optDouble("weatherLon", 77.5946),
                     weatherUseFahrenheit = o.optBoolean("weatherUseFahrenheit", false),
                     weatherAutoLocation = o.optBoolean("weatherAutoLocation", false),
+                    widgetDefaultBgStyle = enumOr(o.optString("widgetDefaultBgStyle"), WidgetBgStyle.TRANSPARENT),
+                    widgetTransparency = o.optDouble("widgetTransparency", 0.62).toFloat().coerceIn(0f, 1f),
                     globalWidgetStyleJson = o.optString("globalWidgetStyleJson", "")
                 )
             }.getOrDefault(LauncherSettings())

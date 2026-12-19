@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.appwidget.AppWidgetHost
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -16,6 +17,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -68,11 +71,13 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,8 +86,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -109,92 +117,199 @@ import com.example.data.WeatherState
 import com.example.data.WidgetEntity
 import com.example.data.WidgetStyleConfig
 import com.example.data.deserializeGestureMap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntOffset
+import com.example.data.CaptureItem
+import com.example.data.PlacedSticker
+import com.example.services.AwayTimeState
+import com.example.services.PrivacyState
 import com.example.services.LaunchAccessibilityService
 import com.example.services.PermissionHelper
+import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SignalCellularAlt
+import androidx.compose.material.icons.outlined.Wifi
 import com.example.ui.components.DotGridBackground
 import com.example.ui.components.FlatCard
+import com.example.ui.components.FrostedCard
 import com.example.ui.components.LaunchAppIcon
 import com.example.ui.components.MonoPillChip
+import com.example.ui.theme.DotoFontFamily
+import com.example.ui.theme.GeistFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LaunchTokens
+import com.example.ui.theme.OffWhiteSurface
 import com.example.ui.theme.SpaceMonoFontFamily
 import com.example.ui.theme.toFontFamily
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
+
+@Immutable
+data class HomeScreenState(
+    val settings: LauncherSettings,
+    val appsByKey: Map<String, AppInfo>,
+    val homeItems: List<HomeItemEntity>,
+    val folders: List<FolderEntity>,
+    val widgets: List<WidgetEntity>,
+    val widgetConfigs: Map<Long, WidgetStyleConfig>,
+    val notificationCounts: Map<String, Int>,
+    val iconOverrides: Map<String, String>,
+    val isEditMode: Boolean,
+    val movingItem: HomeItemEntity?,
+    val openFolderId: Long?,
+    val weather: WeatherState,
+    val batteryInfo: Pair<Int, Boolean>,
+    val todos: List<TodoEntity>,
+    val noteText: String,
+    val pinnedNotes: List<String>,
+    val stopwatchElapsedMs: Long,
+    val stopwatchRunning: Boolean,
+    val stopwatchLaps: List<Long>,
+    val stepsCount: Int,
+    val media: MediaTrackState,
+    val appWidgetHost: AppWidgetHost?,
+    val awayState: AwayTimeState = AwayTimeState(),
+    val captures: List<CaptureItem> = emptyList(),
+    val placedStickers: List<PlacedSticker> = emptyList(),
+    val privacyState: PrivacyState = PrivacyState(),
+    val torchOn: Boolean = false
+)
+
+@Immutable
+data class HomeScreenActions(
+    val onPageChanged: (Int) -> Unit,
+    val onSwipeUp: () -> Unit,
+    val onSwipeDown: () -> Unit,
+    val onToggleTorch: () -> Unit,
+    val onEnterEditMode: () -> Unit,
+    val onExitEditMode: () -> Unit,
+    val onLaunchApp: (AppInfo) -> Unit,
+    val onOpenAppMenu: (AppInfo, HomeItemEntity?) -> Unit,
+    val onOpenFolder: (Long) -> Unit,
+    val onCloseFolder: () -> Unit,
+    val onRenameFolder: (Long, String) -> Unit,
+    val onRemoveAppFromFolder: (Long, String, Boolean) -> Unit,
+    val onRemoveHomeItem: (HomeItemEntity) -> Unit,
+    val onDropMovingAt: (Int, Int, Int, Boolean, Int) -> Unit,
+    val onAddPage: () -> Unit,
+    val onRemovePage: () -> Unit,
+    val onUpdateGrid: (Int, Int) -> Unit,
+    val onOpenOverlay: (ActiveOverlay) -> Unit,
+    val onEditWidget: (Long) -> Unit,
+    val onResizeWidget: (WidgetEntity, Int, Int) -> Unit,
+    val onRemoveWidget: (WidgetEntity) -> Unit,
+    val onRefreshWeather: () -> Unit,
+    val onAddTodo: (String) -> Unit,
+    val onToggleTodo: (Long, Boolean) -> Unit,
+    val onDeleteTodo: (Long) -> Unit,
+    val onMoveTodo: (Long, Boolean) -> Unit,
+    val onSaveNote: (String) -> Unit,
+    val onSavePinnedNote: (Int, String) -> Unit,
+    val onToggleStopwatch: () -> Unit,
+    val onResetStopwatch: () -> Unit,
+    val onLapStopwatch: () -> Unit,
+    val onShowMessage: (String) -> Unit,
+    val onUpdatePlacedSticker: (PlacedSticker) -> Unit = {},
+    val onRemovePlacedSticker: (String) -> Unit = {},
+    val onBatchMoveItems: (Set<Long>, Int) -> Unit = { _, _ -> },
+    val onBatchRemoveItems: (Set<Long>, Set<Long>) -> Unit = { _, _ -> },
+    val onDismissControlPanelHint: () -> Unit = {},
+    val onAddBuiltInWidget: (com.example.data.BuiltInWidgetType, Int, Int) -> Unit = { _, _, _ -> },
+    val onDuplicateWidget: (WidgetEntity) -> Unit = {},
+    val onPickSystemWidget: () -> Unit = {},
+    val onAddControlTile: (com.example.data.ControlTileType) -> Unit = {},
+    val onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit = {},
+    val onApplyWallpaperColors: () -> Unit = {}
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
-    settings: LauncherSettings,
-    appsByKey: Map<String, AppInfo>,
-    homeItems: List<HomeItemEntity>,
-    folders: List<FolderEntity>,
-    widgets: List<WidgetEntity>,
-    widgetConfigs: Map<Long, WidgetStyleConfig>,
-    notificationCounts: Map<String, Int>,
-    iconOverrides: Map<String, String>,
-    isEditMode: Boolean,
-    movingItem: HomeItemEntity?,
-    openFolderId: Long?,
-    weather: WeatherState,
-    batteryInfo: Pair<Int, Boolean>,
-    todos: List<TodoEntity>,
-    noteText: String,
-    pinnedNotes: List<String>,
-    stopwatchElapsedMs: Long,
-    stopwatchRunning: Boolean,
-    stopwatchLaps: List<Long>,
-    stepsCount: Int,
-    media: MediaTrackState,
-    appWidgetHost: AppWidgetHost?,
-    onPageChanged: (Int) -> Unit,
-    onSwipeUp: () -> Unit,
-    onSwipeDown: () -> Unit,
-    onToggleTorch: () -> Unit,
-    onEnterEditMode: () -> Unit,
-    onExitEditMode: () -> Unit,
-    onLaunchApp: (AppInfo) -> Unit,
-    onOpenAppMenu: (AppInfo, HomeItemEntity?) -> Unit,
-    onOpenFolder: (Long) -> Unit,
-    onCloseFolder: () -> Unit,
-    onRenameFolder: (Long, String) -> Unit,
-    onRemoveAppFromFolder: (Long, String, Boolean) -> Unit,
-    onRemoveHomeItem: (HomeItemEntity) -> Unit,
-    onDropMovingAt: (Int, Int, Int, Boolean, Int) -> Unit,
-    onAddPage: () -> Unit,
-    onRemovePage: () -> Unit,
-    onUpdateGrid: (Int, Int) -> Unit,
-    onOpenOverlay: (ActiveOverlay) -> Unit,
-    onEditWidget: (Long) -> Unit,
-    onResizeWidget: (WidgetEntity, Int, Int) -> Unit,
-    onRemoveWidget: (WidgetEntity) -> Unit,
-    onRefreshWeather: () -> Unit,
-    onAddTodo: (String) -> Unit,
-    onToggleTodo: (Long, Boolean) -> Unit,
-    onDeleteTodo: (Long) -> Unit,
-    onMoveTodo: (Long, Boolean) -> Unit,
-    onSaveNote: (String) -> Unit,
-    onSavePinnedNote: (Int, String) -> Unit,
-    onToggleStopwatch: () -> Unit,
-    onResetStopwatch: () -> Unit,
-    onLapStopwatch: () -> Unit,
-    onShowMessage: (String) -> Unit
+    state: HomeScreenState,
+    actions: HomeScreenActions
 ) {
+    val settings = state.settings
+    val appsByKey = state.appsByKey
+    val homeItems = state.homeItems
+    val folders = state.folders
+    val widgets = state.widgets
+    val isEditMode = state.isEditMode
+    val movingItem = state.movingItem
+    val openFolderId = state.openFolderId
+    val notificationCounts = state.notificationCounts
+    val iconOverrides = state.iconOverrides
+    val placedStickers = state.placedStickers
+    val privacyState = state.privacyState
+
+    val onPageChanged = actions.onPageChanged
+    val onSwipeUp = actions.onSwipeUp
+    val onSwipeDown = actions.onSwipeDown
+    val onToggleTorch = actions.onToggleTorch
+    val onEnterEditMode = actions.onEnterEditMode
+    val onExitEditMode = actions.onExitEditMode
+    val onLaunchApp = actions.onLaunchApp
+    val onOpenAppMenu = actions.onOpenAppMenu
+    val onOpenFolder = actions.onOpenFolder
+    val onCloseFolder = actions.onCloseFolder
+    val onRenameFolder = actions.onRenameFolder
+    val onRemoveAppFromFolder = actions.onRemoveAppFromFolder
+    val onDropMovingAt = actions.onDropMovingAt
+    val onAddPage = actions.onAddPage
+    val onRemovePage = actions.onRemovePage
+    val onUpdateGrid = actions.onUpdateGrid
+    val onOpenOverlay = actions.onOpenOverlay
+    val onShowMessage = actions.onShowMessage
+    val onUpdatePlacedSticker = actions.onUpdatePlacedSticker
+    val onRemovePlacedSticker = actions.onRemovePlacedSticker
+    val onBatchMoveItems = actions.onBatchMoveItems
+    val onBatchRemoveItems = actions.onBatchRemoveItems
+    val onDismissControlPanelHint = actions.onDismissControlPanelHint
+
     val palette = LaunchTokens.palette
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val pageCount = settings.pageCount.coerceAtLeast(1)
     val pagerState = rememberPagerState(pageCount = { pageCount })
     val gestureMap = remember(settings.gestureMapJson) { deserializeGestureMap(settings.gestureMapJson) }
-    val dragThreshold = remember(settings.gestureSensitivity) {
-        (170f - settings.gestureSensitivity.coerceIn(0f, 1f) * 110f).coerceIn(55f, 180f)
+    val minSwipeDownPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val dragThreshold = remember(settings.gestureSensitivity, minSwipeDownPx) {
+        val base = (135f - settings.gestureSensitivity.coerceIn(0f, 1f) * 85f)
+        maxOf(minSwipeDownPx, base)
     }
+
+    fun showDebugToast(msg: String) {
+        if (settings.debugGestureToasts) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openLaunchControlPanel(splitLeft: Boolean = false) {
+        showDebugToast("Control Panel opened")
+        if (splitLeft && settings.panelSplitMode) onOpenOverlay(ActiveOverlay.NOTIFICATIONS_PANEL)
+        else onSwipeDown()
+    }
+
+    var batchSelectMode by remember(isEditMode) { mutableStateOf(false) }
+    var selectedItemIds by remember(isEditMode) { mutableStateOf<Set<Long>>(emptySet()) }
+    var selectedWidgetIds by remember(isEditMode) { mutableStateOf<Set<Long>>(emptySet()) }
 
     fun dispatchGesture(binding: GestureBinding?) {
         val b = binding ?: return
         when (b.action) {
             GestureAction.DRAWER -> onSwipeUp()
-            GestureAction.CONTROL_PANEL -> onSwipeDown()
+            GestureAction.CONTROL_PANEL -> openLaunchControlPanel()
             GestureAction.NOTIFICATION_SHADE -> {
-                if (!PermissionHelper.expandNotificationShade(context)) onSwipeDown()
+                if (settings.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE) {
+                    PermissionHelper.expandNotificationShade(context, userExplicitlyRequested = true)
+                }
             }
             GestureAction.LOCK_SCREEN -> {
                 if (!LaunchAccessibilityService.lockScreen()) {
@@ -216,18 +331,21 @@ fun HomeScreen(
         onPageChanged(pagerState.currentPage)
     }
 
-    var verticalDragAccum by remember { mutableFloatStateOf(0f) }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background.copy(alpha = 0.88f))
-            .pointerInput(gestureMap, isEditMode, settings.lockLayout) {
+            .background(palette.background.copy(alpha = settings.homeBgOpacity.coerceIn(0f, 1f)))
+            .pointerInput(gestureMap, isEditMode, settings.lockLayout, settings.doubleTapControlPanel) {
                 detectTapGestures(
                     onDoubleTap = {
                         if (!isEditMode) {
                             if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            dispatchGesture(gestureMap[GestureType.DOUBLE_TAP])
+                            if (settings.doubleTapControlPanel) {
+                                showDebugToast("Gesture consumed")
+                                openLaunchControlPanel()
+                            } else {
+                                dispatchGesture(gestureMap[GestureType.DOUBLE_TAP])
+                            }
                         }
                     },
                     onLongPress = {
@@ -236,31 +354,90 @@ fun HomeScreen(
                     }
                 )
             }
-            .pointerInput(gestureMap, dragThreshold, isEditMode) {
+            // Intercept vertical swipes (>48dp downward) & two-finger swipe down on Initial pass above pager
+            .pointerInput(
+                gestureMap,
+                minSwipeDownPx,
+                dragThreshold,
+                isEditMode,
+                settings.swipeDownAction,
+                settings.panelSplitMode,
+                settings.twoFingerSwipeDownPanel,
+                settings.debugGestureToasts
+            ) {
                 if (!isEditMode) {
-                    detectVerticalDragGestures(
-                        onDragStart = { verticalDragAccum = 0f },
-                        onDragEnd = {
-                            if (verticalDragAccum < -dragThreshold) {
-                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                dispatchGesture(gestureMap[GestureType.SWIPE_UP])
-                            } else if (verticalDragAccum > dragThreshold) {
-                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (settings.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE &&
-                                    gestureMap[GestureType.SWIPE_DOWN]?.action == GestureAction.CONTROL_PANEL
-                                ) {
-                                    val expanded = PermissionHelper.expandNotificationShade(context)
-                                    if (!expanded) onSwipeDown()
-                                } else {
-                                    dispatchGesture(gestureMap[GestureType.SWIPE_DOWN])
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val downX = down.position.x
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var lockedHorizontal = false
+                        var triggered = false
+                        var seenTwoFingers = false
+                        var twoFingerStartY = down.position.y
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            if (event.changes.size >= 2) {
+                                if (!seenTwoFingers) {
+                                    seenTwoFingers = true
+                                    twoFingerStartY = event.changes.map { it.position.y }.average().toFloat()
                                 }
+                                val currentAvgY = event.changes.map { it.position.y }.average().toFloat()
+                                if (!triggered && settings.twoFingerSwipeDownPanel && (currentAvgY - twoFingerStartY) > minSwipeDownPx) {
+                                    triggered = true
+                                    event.changes.forEach { it.consume() }
+                                    if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showDebugToast("Gesture consumed")
+                                    openLaunchControlPanel(splitLeft = downX < size.width / 2f)
+                                } else if (triggered) {
+                                    event.changes.forEach { it.consume() }
+                                }
+                                if (event.changes.none { it.pressed }) break
+                                continue
                             }
-                            verticalDragAccum = 0f
-                        },
-                        onVerticalDrag = { _, dragAmount ->
-                            verticalDragAccum += dragAmount
+                            if (seenTwoFingers) {
+                                if (event.changes.none { it.pressed }) break
+                                continue
+                            }
+                            val change = event.changes.firstOrNull() ?: break
+                            if (!change.pressed) break
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (!triggered && !lockedHorizontal) {
+                                if (abs(totalDx) > 38f && abs(totalDx) > abs(totalDy) * 1.15f) {
+                                    lockedHorizontal = true
+                                } else if (totalDy > minSwipeDownPx && totalDy > abs(totalDx) * 1.25f) {
+                                    triggered = true
+                                    change.consume()
+                                    if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    when (settings.swipeDownAction) {
+                                        SwipeDownAction.NOTHING -> Unit
+                                        SwipeDownAction.NOTIFICATION_SHADE -> {
+                                            showDebugToast("Gesture consumed")
+                                            PermissionHelper.expandNotificationShade(context, userExplicitlyRequested = true)
+                                        }
+                                        SwipeDownAction.CONTROL_PANEL -> {
+                                            val swipeDownBinding = gestureMap[GestureType.SWIPE_DOWN]
+                                            if (swipeDownBinding?.action == GestureAction.NOTHING) {
+                                                Unit
+                                            } else {
+                                                showDebugToast("Gesture consumed")
+                                                openLaunchControlPanel(splitLeft = downX < size.width / 2f)
+                                            }
+                                        }
+                                    }
+                                } else if (totalDy < -dragThreshold && abs(totalDy) > abs(totalDx) * 1.35f) {
+                                    triggered = true
+                                    change.consume()
+                                    if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dispatchGesture(gestureMap[GestureType.SWIPE_UP])
+                                }
+                            } else if (triggered) {
+                                change.consume()
+                            }
                         }
-                    )
+                    }
                 }
             }
             .pointerInput(gestureMap, settings.lockLayout) {
@@ -274,7 +451,11 @@ fun HomeScreen(
                 }
             }
     ) {
-        DotGridBackground(modifier = Modifier.fillMaxSize())
+        DotGridBackground(
+            modifier = Modifier.fillMaxSize(),
+            dotColor = palette.dotSubtle.copy(alpha = settings.dotGridOpacity.coerceIn(0f, 1f)),
+            spacing = settings.dotGridSpacingDp.coerceIn(10, 40).dp
+        )
 
         Column(
             modifier = Modifier
@@ -283,19 +464,26 @@ fun HomeScreen(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 16.dp)
         ) {
+            // Top Nothing-style mono status line (carrier left, BT/Wi-Fi/signal/pill battery right)
+            if (settings.showTopStatusLine && !isEditMode && movingItem == null) {
+                NothingStatusLine(
+                    batteryPct = state.batteryInfo.first,
+                    isCharging = state.batteryInfo.second
+                )
+            }
             // Subtle top utility strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp, bottom = 4.dp),
+                    .padding(top = 2.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 if (movingItem != null) {
-                    FlatCard(
+                    FrostedCard(
                         cornerRadius = 50.dp,
                         borderColor = palette.accent,
-                        backgroundColor = palette.card,
+                        backgroundColor = palette.frostedSheet,
                         onClick = { onExitEditMode() }
                     ) {
                         Row(
@@ -321,12 +509,73 @@ fun HomeScreen(
                         text = if (isEditMode) "EDIT MODE" else "LAUNCH",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (isEditMode) palette.accent else palette.muted,
-                        modifier = Modifier.padding(start = 6.dp)
+                        modifier = Modifier.padding(start = 4.dp)
                     )
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // Centered dot-handle inside safe area to open Launch's Control Panel without triggering system shade
+                if (settings.showPullHandle && !isEditMode && movingItem == null) {
+                    var handleDrag by remember { mutableFloatStateOf(0f) }
+                    Box(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .width(96.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                openLaunchControlPanel()
+                            }
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { handleDrag = 0f },
+                                    onDragEnd = {
+                                        if (handleDrag > 20f) {
+                                            if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showDebugToast("Gesture consumed")
+                                            openLaunchControlPanel()
+                                        }
+                                        handleDrag = 0f
+                                    },
+                                    onVerticalDrag = { _, dy -> handleDrag += dy }
+                                )
+                            }
+                            .testTag("control_panel_pull_handle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.onSurface.copy(alpha = 0.42f))
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (privacyState.anyActive && !isEditMode) {
+                        PrivacyDotsBadge(privacyState = privacyState)
+                    }
                     if (isEditMode) {
+                        MonoPillChip(
+                            label = if (batchSelectMode) "Select ●" else "Select",
+                            selected = batchSelectMode,
+                            useAccent = batchSelectMode,
+                            onClick = {
+                                batchSelectMode = !batchSelectMode
+                                if (!batchSelectMode) {
+                                    selectedItemIds = emptySet()
+                                    selectedWidgetIds = emptySet()
+                                }
+                            },
+                            modifier = Modifier.testTag("edit_batch_select_button")
+                        )
                         MonoPillChip(
                             label = "Done",
                             selected = true,
@@ -336,7 +585,7 @@ fun HomeScreen(
                         )
                     } else {
                         IconButton(
-                            onClick = { onOpenOverlay(ActiveOverlay.CONTROL_PANEL) },
+                            onClick = { openLaunchControlPanel() },
                             modifier = Modifier.testTag("open_control_panel_button")
                         ) {
                             Icon(
@@ -361,9 +610,57 @@ fun HomeScreen(
                 }
             }
 
-            // Swipeable home pages with customizable transition style
+            // Short Control Panel gesture onboarding card (dismissible)
+            AnimatedVisibility(visible = !settings.controlPanelHintDismissed && !isEditMode && movingItem == null) {
+                FrostedCard(
+                    cornerRadius = 20.dp,
+                    backgroundColor = palette.frostedCard,
+                    borderColor = palette.frostedOutline,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .testTag("control_panel_onboarding_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                        )
+                        Text(
+                            text = "Swipe down from just below the status bar to open Launch's Control Panel. Swipes that start at the very top edge open the system panel.",
+                            fontFamily = GeistFontFamily,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = palette.onSurface.copy(alpha = 0.88f),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismissControlPanelHint,
+                            modifier = Modifier.testTag("dismiss_control_panel_hint_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Dismiss hint",
+                                tint = palette.muted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Swipeable home pages with 120Hz draw-phase transitions (offset read inside graphicsLayer)
             HorizontalPager(
                 state = pagerState,
+                beyondViewportPageCount = 1,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -374,12 +671,12 @@ fun HomeScreen(
                 val pageWidgets = remember(widgets, page) {
                     widgets.filter { it.page == page }
                 }
-                val offset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            if (!settings.reduceMotion) {
+                            if (!settings.reduceMotion && settings.pageTransitionStyle != PageTransitionStyle.SLIDE) {
+                                val offset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                                 when (settings.pageTransitionStyle) {
                                     PageTransitionStyle.SLIDE -> Unit
                                     PageTransitionStyle.FADE -> {
@@ -403,64 +700,172 @@ fun HomeScreen(
                 ) {
                     HomePageGrid(
                         page = page,
-                        settings = settings,
                         pageItems = pageItems,
                         pageWidgets = pageWidgets,
-                        widgetConfigs = widgetConfigs,
-                        appsByKey = appsByKey,
-                        folders = folders,
-                        notificationCounts = notificationCounts,
-                        iconOverrides = iconOverrides,
-                        isEditMode = isEditMode,
-                        movingItem = movingItem,
-                        weather = weather,
-                        batteryInfo = batteryInfo,
-                        todos = todos,
-                        noteText = noteText,
-                        pinnedNotes = pinnedNotes,
-                        stopwatchElapsedMs = stopwatchElapsedMs,
-                        stopwatchRunning = stopwatchRunning,
-                        stopwatchLaps = stopwatchLaps,
-                        stepsCount = stepsCount,
-                        media = media,
-                        appWidgetHost = appWidgetHost,
-                        onLaunchApp = onLaunchApp,
-                        onOpenAppMenu = onOpenAppMenu,
-                        onOpenFolder = onOpenFolder,
-                        onDropMovingAt = { r, c -> onDropMovingAt(page, r, c, false, -1) },
-                        onRemoveHomeItem = onRemoveHomeItem,
-                        onEditWidget = onEditWidget,
-                        onResizeWidget = onResizeWidget,
-                        onRemoveWidget = onRemoveWidget,
-                        onRefreshWeather = onRefreshWeather,
-                        onAddTodo = onAddTodo,
-                        onToggleTodo = onToggleTodo,
-                        onDeleteTodo = onDeleteTodo,
-                        onMoveTodo = onMoveTodo,
-                        onSaveNote = onSaveNote,
-                        onSavePinnedNote = onSavePinnedNote,
-                        onToggleStopwatch = onToggleStopwatch,
-                        onResetStopwatch = onResetStopwatch,
-                        onLapStopwatch = onLapStopwatch
+                        state = state,
+                        actions = actions,
+                        batchSelectMode = batchSelectMode,
+                        selectedItemIds = selectedItemIds,
+                        selectedWidgetIds = selectedWidgetIds,
+                        onToggleSelectItem = { id ->
+                            selectedItemIds = if (id in selectedItemIds) selectedItemIds - id else selectedItemIds + id
+                        },
+                        onToggleSelectWidget = { id ->
+                            selectedWidgetIds = if (id in selectedWidgetIds) selectedWidgetIds - id else selectedWidgetIds + id
+                        }
                     )
+
+                    // Placed Collector Stickers overlay for this page
+                    val pageStickers = remember(placedStickers, page) {
+                        placedStickers.filter { it.page == page }
+                    }
+                    if (pageStickers.isNotEmpty()) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                            val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                            pageStickers.forEach { st ->
+                                val bmp = remember(st.filePath) {
+                                    runCatching { BitmapFactory.decodeFile(st.filePath) }.getOrNull()
+                                }
+                                if (bmp != null) {
+                                    var curX by remember(st.instanceId, st.xFraction) { mutableFloatStateOf(st.xFraction) }
+                                    var curY by remember(st.instanceId, st.yFraction) { mutableFloatStateOf(st.yFraction) }
+                                    var curScale by remember(st.instanceId, st.scale) { mutableFloatStateOf(st.scale) }
+                                    var curRot by remember(st.instanceId, st.rotationDeg) { mutableFloatStateOf(st.rotationDeg) }
+                                    val basePx = with(androidx.compose.ui.platform.LocalDensity.current) { 116.dp.toPx() }
+                                    Box(
+                                        modifier = Modifier
+                                            .offset {
+                                                IntOffset(
+                                                    (curX * maxW - basePx / 2f).roundToInt(),
+                                                    (curY * maxH - basePx / 2f).roundToInt()
+                                                )
+                                            }
+                                            .size(116.dp)
+                                            .graphicsLayer {
+                                                scaleX = curScale
+                                                scaleY = curScale
+                                                rotationZ = curRot
+                                            }
+                                            .then(
+                                                if (isEditMode) {
+                                                    Modifier.pointerInput(st.instanceId) {
+                                                        detectTransformGestures { _, pan, zoom, rotation ->
+                                                            curX = (curX + pan.x / maxW).coerceIn(0.05f, 0.95f)
+                                                            curY = (curY + pan.y / maxH).coerceIn(0.05f, 0.95f)
+                                                            curScale = (curScale * zoom).coerceIn(0.45f, 2.4f)
+                                                            curRot = (curRot + rotation) % 360f
+                                                            onUpdatePlacedSticker(
+                                                                st.copy(
+                                                                    xFraction = curX,
+                                                                    yFraction = curY,
+                                                                    scale = curScale,
+                                                                    rotationDeg = curRot
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                } else Modifier
+                                            )
+                                    ) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Collector sticker",
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        if (isEditMode) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.inverseSurface)
+                                                    .clickable { onRemovePlacedSticker(st.instanceId) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.Close,
+                                                    contentDescription = "Remove sticker",
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // Edit mode controls bar OR Page indicator dots
-            AnimatedVisibility(visible = isEditMode) {
-                EditModeToolbar(
+            // Batch Editing Bar when multi-selecting items/widgets in Edit Mode
+            AnimatedVisibility(visible = isEditMode && batchSelectMode && (selectedItemIds.isNotEmpty() || selectedWidgetIds.isNotEmpty())) {
+                FlatCard(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    cornerRadius = 22.dp,
+                    borderColor = palette.accent,
+                    backgroundColor = palette.inverseSurface
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${selectedItemIds.size + selectedWidgetIds.size} SEL",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.onInverseSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            MonoPillChip("◀", selected = false, onClick = {
+                                onBatchMoveItems(selectedItemIds, -1)
+                            })
+                            MonoPillChip("▶", selected = false, onClick = {
+                                onBatchMoveItems(selectedItemIds, 1)
+                            })
+                            MonoPillChip("Remove", selected = true, useAccent = true, onClick = {
+                                onBatchRemoveItems(selectedItemIds, selectedWidgetIds)
+                                selectedItemIds = emptySet()
+                                selectedWidgetIds = emptySet()
+                            })
+                        }
+                    }
+                }
+            }
+
+            // Frosted Edit Mode Bottom Sheet (slides up with spring animation)
+            AnimatedVisibility(
+                visible = isEditMode,
+                enter = androidx.compose.animation.slideInVertically(
+                    initialOffsetY = { it },
+                    animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)
+                ) + fadeIn(),
+                exit = androidx.compose.animation.slideOutVertically(
+                    targetOffsetY = { it },
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                ) + fadeOut()
+            ) {
+                HomeEditSheet(
                     settings = settings,
+                    currentPage = pagerState.currentPage,
+                    torchOn = state.torchOn,
                     onAddPage = onAddPage,
                     onRemovePage = onRemovePage,
-                    onUpdateGrid = onUpdateGrid,
-                    onOpenWidgets = { onOpenOverlay(ActiveOverlay.WIDGET_PICKER) },
-                    onOpenWallpapers = { onOpenOverlay(ActiveOverlay.WALLPAPER) },
-                    onOpenSettings = { onOpenOverlay(ActiveOverlay.SETTINGS) }
+                    onAddWidget = actions.onAddBuiltInWidget,
+                    onPickSystemWidget = actions.onPickSystemWidget,
+                    onToggleTorch = onToggleTorch,
+                    onAddControlTile = actions.onAddControlTile,
+                    onUpdateSettings = actions.onUpdateSettings,
+                    onApplyWallpaperColors = actions.onApplyWallpaperColors,
+                    onOpenOverlay = onOpenOverlay,
+                    onShowMessage = onShowMessage,
+                    onClose = onExitEditMode
                 )
             }
 
             if (!isEditMode) {
-                // Customizable page indicators + drawer swipe pill hint
+                // Clean page indicator dots directly above the dock (active white, others faded)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -472,18 +877,15 @@ fun HomeScreen(
                         PageIndicatorStyle.DOTS -> {
                             repeat(pageCount) { index ->
                                 val selected = index == pagerState.currentPage
-                                val width by animateDpAsState(
-                                    targetValue = if (selected) 20.dp else 6.dp,
-                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                    label = "dotWidth"
-                                )
                                 Box(
                                     modifier = Modifier
                                         .padding(horizontal = 4.dp)
-                                        .height(6.dp)
-                                        .width(width)
+                                        .size(if (selected) 7.dp else 5.dp)
                                         .clip(CircleShape)
-                                        .background(if (selected) palette.onSurface else palette.outline)
+                                        .background(
+                                            if (selected) palette.onSurface
+                                            else palette.onSurface.copy(alpha = 0.28f)
+                                        )
                                 )
                             }
                         }
@@ -492,57 +894,29 @@ fun HomeScreen(
                                 val selected = index == pagerState.currentPage
                                 Box(
                                     modifier = Modifier
-                                        .padding(horizontal = 2.dp)
-                                        .width(24.dp)
+                                        .padding(horizontal = 3.dp)
+                                        .width(22.dp)
                                         .height(3.dp)
                                         .clip(CircleShape)
-                                        .background(if (selected) palette.accent else palette.outline)
+                                        .background(if (selected) palette.onSurface else palette.onSurface.copy(alpha = 0.25f))
                                 )
                             }
                         }
                         PageIndicatorStyle.NUMBER -> {
                             Text(
                                 text = "${pagerState.currentPage + 1} / $pageCount",
-                                fontFamily = SpaceMonoFontFamily,
+                                fontFamily = GeistMonoFontFamily,
                                 fontSize = 11.sp,
+                                letterSpacing = 0.7.sp,
                                 color = palette.muted
                             )
                         }
                         PageIndicatorStyle.HIDDEN -> Unit
                     }
-                    Spacer(Modifier.width(12.dp))
-                    // Direct tap button to open drawer as accessible complement to swipe-up
-                    Surface(
-                        onClick = onSwipeUp,
-                        shape = RoundedCornerShape(50),
-                        color = palette.card,
-                        border = BorderStroke(1.dp, palette.outline),
-                        modifier = Modifier
-                            .testTag("drawer_pill_button")
-                            .height(48.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Apps,
-                                contentDescription = "Open App Drawer",
-                                tint = palette.onSurface,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "APPS",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.onSurface
-                            )
-                        }
-                    }
                 }
             }
 
-            // 4-app flat monochrome Dock
+            // 4-circle Dock with NO dock background
             HomeDock(
                 settings = settings,
                 dockItems = homeItems.filter { it.isDock },
@@ -554,7 +928,110 @@ fun HomeScreen(
                 onOpenAppMenu = onOpenAppMenu,
                 onDropDockSlot = { slot -> onDropMovingAt(0, 0, slot, true, slot) }
             )
-            Spacer(Modifier.height(6.dp))
+
+            // Below dock: frosted pill search bar (magnifier left, "Search" centered in Geist)
+            if (settings.showHomeSearchPill && !isEditMode) {
+                Spacer(Modifier.height(10.dp))
+                FrostedCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("home_search_pill"),
+                    cornerRadius = 50.dp,
+                    backgroundColor = palette.frostedCard,
+                    borderColor = palette.frostedOutline,
+                    outlineWidth = 1.dp,
+                    onClick = onSwipeUp
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 18.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Search apps",
+                            tint = palette.onSurface.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .size(20.dp)
+                                .align(Alignment.CenterStart)
+                        )
+                        Text(
+                            text = "Search",
+                            fontFamily = GeistFontFamily,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = palette.onSurface.copy(alpha = 0.78f),
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                }
+            }
+
+            // Built-in Launch bottom gesture bar (swipe up = drawer, down = control panel, left/right = page, double-tap = lock)
+            if (settings.showGesturePill && !isEditMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .pointerInput(gestureMap, pageCount) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dispatchGesture(gestureMap[GestureType.DOUBLE_TAP])
+                                }
+                            )
+                        }
+                        .pointerInput(pageCount, pagerState.currentPage, dragThreshold) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                var dx = 0f
+                                var dy = 0f
+                                var fired = false
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val ch = ev.changes.firstOrNull() ?: break
+                                    if (!ch.pressed) break
+                                    val d = ch.positionChange()
+                                    dx += d.x
+                                    dy += d.y
+                                    if (!fired) {
+                                        if (abs(dy) > 36f && abs(dy) > abs(dx) * 1.2f) {
+                                            fired = true
+                                            ch.consume()
+                                            if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (dy < 0f) onSwipeUp() else onSwipeDown()
+                                        } else if (abs(dx) > 48f && abs(dx) > abs(dy) * 1.2f) {
+                                            fired = true
+                                            ch.consume()
+                                            val target = if (dx < 0f) {
+                                                (pagerState.currentPage + 1).coerceAtMost(pageCount - 1)
+                                            } else {
+                                                (pagerState.currentPage - 1).coerceAtLeast(0)
+                                            }
+                                            if (target != pagerState.currentPage) {
+                                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                scope.launch { pagerState.animateScrollToPage(target) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .testTag("launch_gesture_bar"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(108.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(palette.onSurface.copy(alpha = 0.36f))
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(6.dp))
+            }
         }
 
         // Folder dot-dissolve pop-up grid overlay
@@ -586,52 +1063,89 @@ fun HomeScreen(
                 )
             }
         }
+
+        // Dedicated invisible 24dp gesture strip directly below the status bar for reliable Control Panel pull
+        if (!isEditMode && movingItem == null && openFolderId == null && settings.swipeDownAction == SwipeDownAction.CONTROL_PANEL) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .pointerInput(settings.panelSplitMode, settings.debugGestureToasts) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var dy = 0f
+                            var fired = false
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull() ?: break
+                                if (!ch.pressed) break
+                                dy += ch.positionChange().y
+                                if (!fired && dy > 22f) {
+                                    fired = true
+                                    ch.consume()
+                                    if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showDebugToast("Gesture consumed")
+                                    openLaunchControlPanel(splitLeft = down.position.x < size.width / 2f)
+                                } else if (fired) {
+                                    ch.consume()
+                                }
+                            }
+                        }
+                    }
+                    .testTag("top_edge_control_panel_strip")
+            )
+        }
     }
 }
 
 @Composable
 private fun HomePageGrid(
     page: Int,
-    settings: LauncherSettings,
     pageItems: List<HomeItemEntity>,
     pageWidgets: List<WidgetEntity>,
-    widgetConfigs: Map<Long, WidgetStyleConfig>,
-    appsByKey: Map<String, AppInfo>,
-    folders: List<FolderEntity>,
-    notificationCounts: Map<String, Int>,
-    iconOverrides: Map<String, String>,
-    isEditMode: Boolean,
-    movingItem: HomeItemEntity?,
-    weather: WeatherState,
-    batteryInfo: Pair<Int, Boolean>,
-    todos: List<TodoEntity>,
-    noteText: String,
-    pinnedNotes: List<String>,
-    stopwatchElapsedMs: Long,
-    stopwatchRunning: Boolean,
-    stopwatchLaps: List<Long>,
-    stepsCount: Int,
-    media: MediaTrackState,
-    appWidgetHost: AppWidgetHost?,
-    onLaunchApp: (AppInfo) -> Unit,
-    onOpenAppMenu: (AppInfo, HomeItemEntity?) -> Unit,
-    onOpenFolder: (Long) -> Unit,
-    onDropMovingAt: (Int, Int) -> Unit,
-    onRemoveHomeItem: (HomeItemEntity) -> Unit,
-    onEditWidget: (Long) -> Unit,
-    onResizeWidget: (WidgetEntity, Int, Int) -> Unit,
-    onRemoveWidget: (WidgetEntity) -> Unit,
-    onRefreshWeather: () -> Unit,
-    onAddTodo: (String) -> Unit,
-    onToggleTodo: (Long, Boolean) -> Unit,
-    onDeleteTodo: (Long) -> Unit,
-    onMoveTodo: (Long, Boolean) -> Unit,
-    onSaveNote: (String) -> Unit,
-    onSavePinnedNote: (Int, String) -> Unit,
-    onToggleStopwatch: () -> Unit,
-    onResetStopwatch: () -> Unit,
-    onLapStopwatch: () -> Unit
+    state: HomeScreenState,
+    actions: HomeScreenActions,
+    batchSelectMode: Boolean,
+    selectedItemIds: Set<Long>,
+    selectedWidgetIds: Set<Long>,
+    onToggleSelectItem: (Long) -> Unit,
+    onToggleSelectWidget: (Long) -> Unit
 ) {
+    val settings = state.settings
+    val widgetConfigs = state.widgetConfigs
+    val appsByKey = state.appsByKey
+    val folders = state.folders
+    val notificationCounts = state.notificationCounts
+    val iconOverrides = state.iconOverrides
+    val isEditMode = state.isEditMode
+    val movingItem = state.movingItem
+    val weather = state.weather
+    val batteryInfo = state.batteryInfo
+    val todos = state.todos
+    val noteText = state.noteText
+    val pinnedNotes = state.pinnedNotes
+    val stopwatchElapsedMs = state.stopwatchElapsedMs
+    val stopwatchRunning = state.stopwatchRunning
+    val stopwatchLaps = state.stopwatchLaps
+    val stepsCount = state.stepsCount
+    val media = state.media
+    val appWidgetHost = state.appWidgetHost
+    val awayState = state.awayState
+    val captures = state.captures
+
+    val onLaunchApp = actions.onLaunchApp
+    val onOpenAppMenu = actions.onOpenAppMenu
+    val onOpenFolder = actions.onOpenFolder
+    val onDropMovingAt: (Int, Int) -> Unit = { r, c -> actions.onDropMovingAt(page, r, c, false, -1) }
+    val onRemoveHomeItem = actions.onRemoveHomeItem
+    val onEditWidget = actions.onEditWidget
+    val onResizeWidget = actions.onResizeWidget
+    val onRemoveWidget = actions.onRemoveWidget
+    val onOpenAwayTime: () -> Unit = { actions.onOpenOverlay(ActiveOverlay.AWAY_TIME) }
+    val onOpenCapture: () -> Unit = { actions.onOpenOverlay(ActiveOverlay.CAPTURE) }
+
     val palette = LaunchTokens.palette
     Column(
         modifier = Modifier
@@ -645,10 +1159,13 @@ private fun HomePageGrid(
             val halfWidgets = pageWidgets.filter { it.colSpan < settings.gridColumns.coerceAtMost(4) }
 
             fullWidthWidgets.forEach { widget ->
+                val isSelected = widget.id in selectedWidgetIds
                 WidgetContainerCard(
                     widget = widget,
                     style = widgetConfigs[widget.id] ?: WidgetStyleConfig(
                         fontChoice = settings.widgetFont,
+                        bgStyle = settings.widgetDefaultBgStyle,
+                        bgOpacity = settings.widgetTransparency,
                         cornerRadiusDp = settings.cornerRadiusDp,
                         outlineThicknessDp = settings.outlineThicknessDp,
                         weatherUseFahrenheit = settings.weatherUseFahrenheit,
@@ -667,20 +1184,42 @@ private fun HomePageGrid(
                     stepsCount = stepsCount,
                     media = media,
                     appWidgetHost = appWidgetHost,
-                    onLongPressEdit = { onEditWidget(widget.id) },
-                    onResize = { dc, dr -> onResizeWidget(widget, dc, dr) },
-                    onRemove = { onRemoveWidget(widget) },
-                    onRefreshWeather = onRefreshWeather,
-                    onAddTodo = onAddTodo,
-                    onToggleTodo = onToggleTodo,
-                    onDeleteTodo = onDeleteTodo,
-                    onMoveTodo = onMoveTodo,
-                    onSaveNote = onSaveNote,
-                    onSavePinnedNote = onSavePinnedNote,
-                    onToggleStopwatch = onToggleStopwatch,
-                    onResetStopwatch = onResetStopwatch,
-                    onLapStopwatch = onLapStopwatch,
-                    modifier = Modifier.fillMaxWidth()
+                    awayState = awayState,
+                    captures = captures,
+                    callbacks = WidgetCallbacks(
+                        onLongPressEdit = {
+                            if (batchSelectMode) onToggleSelectWidget(widget.id)
+                            else onEditWidget(widget.id)
+                        },
+                        onResize = { dc, dr -> onResizeWidget(widget, dc, dr) },
+                        onDuplicate = { actions.onDuplicateWidget(widget) },
+                        onRemove = { onRemoveWidget(widget) },
+                        onRefreshWeather = actions.onRefreshWeather,
+                        onAddTodo = actions.onAddTodo,
+                        onToggleTodo = actions.onToggleTodo,
+                        onDeleteTodo = actions.onDeleteTodo,
+                        onMoveTodo = actions.onMoveTodo,
+                        onSaveNote = actions.onSaveNote,
+                        onSavePinnedNote = actions.onSavePinnedNote,
+                        onToggleStopwatch = actions.onToggleStopwatch,
+                        onResetStopwatch = actions.onResetStopwatch,
+                        onLapStopwatch = actions.onLapStopwatch,
+                        onOpenAwayTime = onOpenAwayTime,
+                        onOpenCapture = onOpenCapture
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (batchSelectMode) {
+                                Modifier
+                                    .border(
+                                        if (isSelected) 2.dp else 1.dp,
+                                        if (isSelected) palette.accent else palette.outline,
+                                        RoundedCornerShape(settings.cornerRadiusDp.dp)
+                                    )
+                                    .clickable { onToggleSelectWidget(widget.id) }
+                            } else Modifier
+                        )
                 )
             }
 
@@ -691,10 +1230,13 @@ private fun HomePageGrid(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         pair.forEach { widget ->
+                            val isSelected = widget.id in selectedWidgetIds
                             WidgetContainerCard(
                                 widget = widget,
                                 style = widgetConfigs[widget.id] ?: WidgetStyleConfig(
                                     fontChoice = settings.widgetFont,
+                                    bgStyle = settings.widgetDefaultBgStyle,
+                                    bgOpacity = settings.widgetTransparency,
                                     cornerRadiusDp = settings.cornerRadiusDp,
                                     outlineThicknessDp = settings.outlineThicknessDp,
                                     weatherUseFahrenheit = settings.weatherUseFahrenheit,
@@ -713,20 +1255,42 @@ private fun HomePageGrid(
                                 stepsCount = stepsCount,
                                 media = media,
                                 appWidgetHost = appWidgetHost,
-                                onLongPressEdit = { onEditWidget(widget.id) },
-                                onResize = { dc, dr -> onResizeWidget(widget, dc, dr) },
-                                onRemove = { onRemoveWidget(widget) },
-                                onRefreshWeather = onRefreshWeather,
-                                onAddTodo = onAddTodo,
-                                onToggleTodo = onToggleTodo,
-                                onDeleteTodo = onDeleteTodo,
-                                onMoveTodo = onMoveTodo,
-                                onSaveNote = onSaveNote,
-                                onSavePinnedNote = onSavePinnedNote,
-                                onToggleStopwatch = onToggleStopwatch,
-                                onResetStopwatch = onResetStopwatch,
-                                onLapStopwatch = onLapStopwatch,
-                                modifier = Modifier.weight(1f)
+                                awayState = awayState,
+                                captures = captures,
+                                callbacks = WidgetCallbacks(
+                                    onLongPressEdit = {
+                                        if (batchSelectMode) onToggleSelectWidget(widget.id)
+                                        else onEditWidget(widget.id)
+                                    },
+                                    onResize = { dc, dr -> onResizeWidget(widget, dc, dr) },
+                                    onDuplicate = { actions.onDuplicateWidget(widget) },
+                                    onRemove = { onRemoveWidget(widget) },
+                                    onRefreshWeather = actions.onRefreshWeather,
+                                    onAddTodo = actions.onAddTodo,
+                                    onToggleTodo = actions.onToggleTodo,
+                                    onDeleteTodo = actions.onDeleteTodo,
+                                    onMoveTodo = actions.onMoveTodo,
+                                    onSaveNote = actions.onSaveNote,
+                                    onSavePinnedNote = actions.onSavePinnedNote,
+                                    onToggleStopwatch = actions.onToggleStopwatch,
+                                    onResetStopwatch = actions.onResetStopwatch,
+                                    onLapStopwatch = actions.onLapStopwatch,
+                                    onOpenAwayTime = onOpenAwayTime,
+                                    onOpenCapture = onOpenCapture
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (batchSelectMode) {
+                                            Modifier
+                                                .border(
+                                                    if (isSelected) 2.dp else 1.dp,
+                                                    if (isSelected) palette.accent else palette.outline,
+                                                    RoundedCornerShape(settings.cornerRadiusDp.dp)
+                                                )
+                                                .clickable { onToggleSelectWidget(widget.id) }
+                                        } else Modifier
+                                    )
                             )
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -755,13 +1319,16 @@ private fun HomePageGrid(
                     for (c in 0 until settings.gridColumns) {
                         val item = itemsBySlot[r to c]
                         val isMovingThis = item != null && item.id == movingItem?.id
+                        val isBatchSelected = item != null && item.id in selectedItemIds
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(if (settings.showLabelsOnHome) 82.dp else 68.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .then(
-                                    if (movingItem != null || isEditMode) {
+                                    if (isBatchSelected) {
+                                        Modifier.border(2.dp, palette.accent, RoundedCornerShape(20.dp))
+                                    } else if (movingItem != null || isEditMode) {
                                         Modifier.border(
                                             1.dp,
                                             if (movingItem != null) palette.outline else palette.outline.copy(alpha = 0.45f),
@@ -769,8 +1336,9 @@ private fun HomePageGrid(
                                         )
                                     } else Modifier
                                 )
-                                .clickable(enabled = movingItem != null) {
-                                    onDropMovingAt(r, c)
+                                .clickable(enabled = movingItem != null || (batchSelectMode && item != null)) {
+                                    if (batchSelectMode && item != null) onToggleSelectItem(item.id)
+                                    else onDropMovingAt(r, c)
                                 }
                                 .alpha(if (isMovingThis) 0.35f else 1f),
                             contentAlignment = Alignment.Center
@@ -784,11 +1352,20 @@ private fun HomePageGrid(
                                     notificationCounts = notificationCounts,
                                     iconOverrides = iconOverrides,
                                     isEditMode = isEditMode,
-                                    onLaunchApp = onLaunchApp,
+                                    onLaunchApp = { app ->
+                                        if (batchSelectMode) onToggleSelectItem(item.id)
+                                        else onLaunchApp(app)
+                                    },
                                     onOpenAppMenu = onOpenAppMenu,
-                                    onOpenFolder = onOpenFolder,
+                                    onOpenFolder = { fid ->
+                                        if (batchSelectMode) onToggleSelectItem(item.id)
+                                        else onOpenFolder(fid)
+                                    },
                                     onRemove = { onRemoveHomeItem(item) },
-                                    onTapWhileMoving = { onDropMovingAt(r, c) },
+                                    onTapWhileMoving = {
+                                        if (batchSelectMode) onToggleSelectItem(item.id)
+                                        else onDropMovingAt(r, c)
+                                    },
                                     isMoving = movingItem != null
                                 )
                             }
@@ -873,38 +1450,56 @@ private fun HomeGridItemCell(
                 )
                 .padding(vertical = 4.dp)
         ) {
+            // Closed Folder: big light-gray/frosted circle with small white icon circles around center 2x3 tiny dots
             Box(
                 modifier = Modifier
-                    .size(iconSize)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(palette.card)
-                    .border(1.dp, palette.outline, RoundedCornerShape(18.dp))
+                    .size(iconSize + 4.dp)
+                    .clip(CircleShape)
+                    .background(palette.frostedCard)
+                    .border(1.dp, palette.frostedOutline, CircleShape)
                     .padding(6.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    for (r in 0..1) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            for (c in 0..1) {
-                                val app = folderApps.getOrNull(r * 2 + c)
-                                if (app != null) {
-                                    LaunchAppIcon(
-                                        bitmap = app.icon,
-                                        label = app.label,
-                                        size = (iconSize - 18.dp) / 2,
-                                        monochrome = settings.monochromeIcons,
-                                        overrideCode = iconOverrides[app.key],
-                                        showNotificationBadge = false
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size((iconSize - 18.dp) / 2)
-                                            .clip(CircleShape)
-                                            .background(palette.dotSubtle)
-                                    )
-                                }
+                // Center 2x3 tiny dots
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    repeat(3) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
+                            repeat(2) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.onSurface.copy(alpha = 0.45f))
+                                )
                             }
+                        }
+                    }
+                }
+                // Up to 6 mini white circle icons orbiting around the center 2x3 dots
+                val positions = listOf(
+                    Alignment.TopStart,
+                    Alignment.TopEnd,
+                    Alignment.CenterStart,
+                    Alignment.CenterEnd,
+                    Alignment.BottomStart,
+                    Alignment.BottomEnd
+                )
+                positions.forEachIndexed { idx, align ->
+                    val app = folderApps.getOrNull(idx)
+                    if (app != null) {
+                        Box(modifier = Modifier.align(align).padding(1.dp)) {
+                            LaunchAppIcon(
+                                bitmap = app.icon,
+                                label = app.label,
+                                size = (iconSize - 18.dp) / 2.2f,
+                                monochrome = settings.monochromeIcons,
+                                monochromeGlyph = app.monochromeGlyph,
+                                overrideCode = iconOverrides[app.key],
+                                showNotificationBadge = false
+                            )
                         }
                     }
                 }
@@ -912,9 +1507,10 @@ private fun HomeGridItemCell(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .size(9.dp)
+                            .size(10.dp)
                             .clip(CircleShape)
-                            .background(palette.accent)
+                            .background(settings.notificationBadgeColorHex?.let { Color(it) } ?: palette.badgeDefault)
+                            .border(1.5.dp, palette.background, CircleShape)
                     )
                 }
             }
@@ -922,7 +1518,7 @@ private fun HomeGridItemCell(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = folder.name,
-                        fontFamily = settings.labelFont.toFontFamily(),
+                        fontFamily = GeistFontFamily,
                         fontSize = settings.labelSizeSp.coerceIn(9, 15).sp,
                         color = palette.onSurface,
                         maxLines = 1,
@@ -934,7 +1530,7 @@ private fun HomeGridItemCell(
         } else {
             val app = appsByKey[item.appKey] ?: return
             val count = notificationCounts[app.packageName] ?: 0
-            val badgeColor = settings.notificationBadgeColorHex?.let { Color(it) } ?: palette.accent
+            val badgeColor = settings.notificationBadgeColorHex?.let { Color(it) } ?: palette.badgeDefault
             Box(contentAlignment = Alignment.TopEnd) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -958,6 +1554,7 @@ private fun HomeGridItemCell(
                         label = app.label,
                         size = iconSize,
                         monochrome = settings.monochromeIcons,
+                        monochromeGlyph = app.monochromeGlyph,
                         overrideCode = iconOverrides[app.key],
                         notificationCount = count,
                         showNotificationBadge = settings.showNotificationDots,
@@ -1018,70 +1615,64 @@ private fun HomeDock(
     val haptics = LocalHapticFeedback.current
     val bySlot = remember(dockItems) { dockItems.associateBy { it.dockSlot } }
     val dockCount = settings.dockAppCount.coerceIn(3, 6)
-    val badgeColor = settings.notificationBadgeColorHex?.let { Color(it) } ?: palette.accent
+    val badgeColor = settings.notificationBadgeColorHex?.let { Color(it) } ?: palette.badgeDefault
 
-    FlatCard(
+    // Nothing OS 5.0 dock: 4 circle icons with NO dock background
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 6.dp)
             .testTag("home_dock"),
-        cornerRadius = if (settings.dockStyle == DockStyle.EDGE_TO_EDGE) 18.dp else settings.cornerRadiusDp.coerceAtLeast(18).dp,
-        backgroundColor = palette.card.copy(alpha = 0.94f),
-        borderColor = if (settings.dockStyle == DockStyle.EDGE_TO_EDGE) Color.Transparent else palette.outline
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            for (slot in 0 until dockCount) {
-                val item = bySlot[slot]
-                val app = item?.appKey?.let { appsByKey[it] }
-                Box(
-                    modifier = Modifier
-                        .size(if (dockCount >= 5) 48.dp else 56.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (isMoving) Modifier.border(1.dp, palette.accent, CircleShape)
-                            else Modifier
-                        )
-                        .combinedClickable(
-                            onClick = {
-                                if (isMoving) onDropDockSlot(slot)
-                                else if (app != null) onLaunchApp(app)
-                            },
-                            onLongClick = {
-                                if (app != null && item != null) {
-                                    if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onOpenAppMenu(app, item)
-                                }
+        for (slot in 0 until dockCount) {
+            val item = bySlot[slot]
+            val app = item?.appKey?.let { appsByKey[it] }
+            Box(
+                modifier = Modifier
+                    .size(if (dockCount >= 5) 52.dp else 60.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (isMoving) Modifier.border(1.dp, palette.accent, CircleShape)
+                        else Modifier
+                    )
+                    .combinedClickable(
+                        onClick = {
+                            if (isMoving) onDropDockSlot(slot)
+                            else if (app != null) onLaunchApp(app)
+                        },
+                        onLongClick = {
+                            if (app != null && item != null) {
+                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onOpenAppMenu(app, item)
                             }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (app != null) {
-                        LaunchAppIcon(
-                            bitmap = app.icon,
-                            label = app.label,
-                            size = if (dockCount >= 5) 42.dp else 50.dp,
-                            monochrome = settings.monochromeIcons,
-                            overrideCode = iconOverrides[app.key],
-                            notificationCount = notificationCounts[app.packageName] ?: 0,
-                            showNotificationBadge = settings.showNotificationDots,
-                            isWorkProfile = app.isWorkProfile,
-                            iconShape = settings.iconShape,
-                            badgeStyle = settings.notificationBadgeStyle,
-                            badgeColor = badgeColor
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(palette.outline)
-                        )
-                    }
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (app != null) {
+                    LaunchAppIcon(
+                        bitmap = app.icon,
+                        label = app.label,
+                        size = if (dockCount >= 5) 48.dp else 56.dp,
+                        monochrome = settings.monochromeIcons,
+                        monochromeGlyph = app.monochromeGlyph,
+                        overrideCode = iconOverrides[app.key],
+                        notificationCount = notificationCounts[app.packageName] ?: 0,
+                        showNotificationBadge = settings.showNotificationDots,
+                        isWorkProfile = app.isWorkProfile,
+                        iconShape = settings.iconShape,
+                        badgeStyle = settings.notificationBadgeStyle,
+                        badgeColor = badgeColor
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(palette.onSurface.copy(alpha = 0.28f))
+                    )
                 }
             }
         }
@@ -1096,6 +1687,7 @@ private fun EditModeToolbar(
     onUpdateGrid: (Int, Int) -> Unit,
     onOpenWidgets: () -> Unit,
     onOpenWallpapers: () -> Unit,
+    onOpenCollector: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val palette = LaunchTokens.palette
@@ -1143,7 +1735,7 @@ private fun EditModeToolbar(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FlatCard(
                     modifier = Modifier.weight(1f),
@@ -1155,9 +1747,24 @@ private fun EditModeToolbar(
                         modifier = Modifier.padding(vertical = 10.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Outlined.Widgets, contentDescription = "Widgets", tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Outlined.Widgets, contentDescription = "Widgets", tint = palette.onSurface, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.height(4.dp))
-                        Text("WIDGETS", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                        Text("WIDGETS", style = MaterialTheme.typography.labelSmall, color = palette.onSurface)
+                    }
+                }
+                FlatCard(
+                    modifier = Modifier.weight(1f),
+                    backgroundColor = palette.elevated,
+                    cornerRadius = 18.dp,
+                    onClick = onOpenCollector
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 10.dp).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(Icons.Outlined.Palette, contentDescription = "Stickers", tint = palette.onSurface, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text("STICKERS", style = MaterialTheme.typography.labelSmall, color = palette.onSurface)
                     }
                 }
                 FlatCard(
@@ -1170,9 +1777,9 @@ private fun EditModeToolbar(
                         modifier = Modifier.padding(vertical = 10.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Outlined.Wallpaper, contentDescription = "Wallpapers", tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Outlined.Wallpaper, contentDescription = "Wallpapers", tint = palette.onSurface, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.height(4.dp))
-                        Text("WALLS", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                        Text("WALLS", style = MaterialTheme.typography.labelSmall, color = palette.onSurface)
                     }
                 }
                 FlatCard(
@@ -1185,9 +1792,9 @@ private fun EditModeToolbar(
                         modifier = Modifier.padding(vertical = 10.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = palette.onSurface, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.height(4.dp))
-                        Text("SETTINGS", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                        Text("SETTINGS", style = MaterialTheme.typography.labelSmall, color = palette.onSurface)
                     }
                 }
             }
@@ -1231,23 +1838,27 @@ private fun FolderPopupDialog(
                 .clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center
         ) {
-            FlatCard(
+            FrostedCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = 20.dp)
                     .graphicsLayer {
                         scaleX = 0.9f + 0.1f * dotReveal
                         scaleY = 0.9f + 0.1f * dotReveal
                         alpha = dotReveal
                     }
                     .clickable(enabled = false) {},
-                cornerRadius = 32.dp,
-                backgroundColor = palette.card,
-                borderColor = palette.outline
+                cornerRadius = 36.dp,
+                backgroundColor = palette.frostedSheet,
+                borderColor = palette.frostedOutline,
+                outlineWidth = 1.dp
             ) {
                 Box {
-                    DotGridBackground(modifier = Modifier.matchParentSize())
-                    Column(modifier = Modifier.padding(20.dp)) {
+                    DotGridBackground(
+                        modifier = Modifier.matchParentSize(),
+                        dotColor = palette.dotSubtle.copy(alpha = 0.25f)
+                    )
+                    Column(modifier = Modifier.padding(22.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1261,7 +1872,7 @@ private fun FolderPopupDialog(
                                     modifier = Modifier.weight(1f),
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = palette.onSurface,
-                                        unfocusedBorderColor = palette.outline,
+                                        unfocusedBorderColor = palette.frostedOutline,
                                         focusedTextColor = palette.onSurface,
                                         unfocusedTextColor = palette.onSurface
                                     )
@@ -1274,9 +1885,10 @@ private fun FolderPopupDialog(
                                 }
                             } else {
                                 Text(
-                                    text = folder.name.uppercase(),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontFamily = SpaceMonoFontFamily,
+                                    text = folder.name,
+                                    fontFamily = GeistFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 22.sp,
                                     color = palette.onSurface,
                                     modifier = Modifier
                                         .weight(1f)
@@ -1308,12 +1920,14 @@ private fun FolderPopupDialog(
                                     LaunchAppIcon(
                                         bitmap = app.icon,
                                         label = app.label,
-                                        size = 54.dp,
+                                        size = 56.dp,
                                         monochrome = settings.monochromeIcons,
+                                        monochromeGlyph = app.monochromeGlyph,
                                         overrideCode = iconOverrides[app.key],
                                         notificationCount = notificationCounts[app.packageName] ?: 0,
                                         showNotificationBadge = settings.showNotificationDots,
-                                        isWorkProfile = app.isWorkProfile
+                                        isWorkProfile = app.isWorkProfile,
+                                        badgeColor = settings.notificationBadgeColorHex?.let { Color(it) } ?: palette.badgeDefault
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
@@ -1515,3 +2129,64 @@ private fun MenuActionRow(
         )
     }
 }
+
+/** Nothing OS 5.0 mono top status line: carrier left, BT/Wi-Fi/signal/pill battery right. */
+@Composable
+private fun NothingStatusLine(
+    batteryPct: Int,
+    isCharging: Boolean
+) {
+    val palette = LaunchTokens.palette
+    val context = LocalContext.current
+    val carrier = remember {
+        runCatching {
+            val tm = context.getSystemService(android.content.Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+            tm?.networkOperatorName?.takeIf { it.isNotBlank() }?.uppercase() ?: "LAUNCH"
+        }.getOrDefault("LAUNCH")
+    }
+    val tint = palette.onSurface.copy(alpha = 0.85f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = carrier,
+            fontFamily = GeistMonoFontFamily,
+            fontSize = 11.sp,
+            letterSpacing = 0.72.sp,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Outlined.Bluetooth, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            Icon(Icons.Outlined.Wifi, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            Icon(Icons.Outlined.SignalCellularAlt, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            // Pill-shaped battery indicator
+            Box(
+                modifier = Modifier
+                    .height(16.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (isCharging) palette.accent else palette.onSurface.copy(alpha = 0.14f))
+                    .border(1.dp, tint.copy(alpha = 0.3f), RoundedCornerShape(50))
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${batteryPct.coerceIn(0, 100)}%",
+                    fontFamily = GeistMonoFontFamily,
+                    fontSize = 9.sp,
+                    letterSpacing = 0.4.sp,
+                    color = if (isCharging) Color.White else tint
+                )
+            }
+        }
+    }
+}
+

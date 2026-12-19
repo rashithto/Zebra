@@ -50,7 +50,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.example.data.DotBadgeStyle
+import com.example.data.IconShapeStyle
+import com.example.data.IconStyleMode
+import com.example.ui.theme.DotoFontFamily
+import com.example.ui.theme.GeistFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LaunchTokens
+import com.example.ui.theme.OffWhiteSurface
+import com.example.ui.theme.SageOliveBadge
 import com.example.ui.theme.SpaceMonoFontFamily
 
 // 5x7 dot-matrix glyphs for crisp AMOLED numerals and clock punctuation
@@ -253,13 +268,39 @@ fun DotGridBackground(
     }
 }
 
+/** Flat frosted glass card — translucent tinted surface + 1dp faint 10% inner outline, zero shadows. */
+@Composable
+fun FrostedCard(
+    modifier: Modifier = Modifier,
+    backgroundColor: Color = LaunchTokens.palette.frostedCard,
+    borderColor: Color = LaunchTokens.palette.frostedOutline,
+    cornerRadius: Dp = LaunchTokens.palette.smallCardRadius,
+    outlineWidth: Dp = 1.dp,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Surface(
+        modifier = modifier.then(
+            if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier
+        ),
+        shape = shape,
+        color = backgroundColor,
+        border = if (outlineWidth > 0.dp) BorderStroke(outlineWidth, borderColor) else null,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp
+    ) {
+        content()
+    }
+}
+
 /** Flat rounded card with thin monochrome outline — zero shadow, zero gradient. */
 @Composable
 fun FlatCard(
     modifier: Modifier = Modifier,
-    backgroundColor: Color = LaunchTokens.palette.card,
-    borderColor: Color = LaunchTokens.palette.outline,
-    cornerRadius: Dp = LaunchTokens.palette.cornerRadius,
+    backgroundColor: Color = LaunchTokens.palette.frostedCard,
+    borderColor: Color = LaunchTokens.palette.frostedOutline,
+    cornerRadius: Dp = LaunchTokens.palette.smallCardRadius,
     outlineWidth: Dp = LaunchTokens.palette.outlineThickness,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
@@ -277,6 +318,85 @@ fun FlatCard(
     ) {
         content()
     }
+}
+
+/** Spring press-scale modifier (0.94f on press, damping 0.8, medium stiffness) for Nothing OS 5.0 feel. */
+@Composable
+fun Modifier.pressScale(pressed: Boolean, targetScale: Float = 0.94f): Modifier {
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) targetScale else 1f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+        label = "press_scale"
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/** Flat Nothing OS 5.0 pill toggle switch with accent active track and light haptic tick. */
+@Composable
+fun NothingToggleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color = LaunchTokens.palette.accent
+) {
+    val palette = LaunchTokens.palette
+    val haptic = LocalHapticFeedback.current
+    val thumbOffset by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+        label = "switch_thumb"
+    )
+    val trackColor = if (checked) accentColor else palette.onSurface.copy(alpha = 0.14f)
+    val thumbColor = if (checked) Color.White else palette.onSurface
+    Box(
+        modifier = modifier
+            .size(width = 52.dp, height = 32.dp)
+            .clip(RoundedCornerShape(50))
+            .background(trackColor)
+            .border(1.dp, if (checked) accentColor else palette.frostedOutline, RoundedCornerShape(50))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(!checked)
+            }
+            .padding(4.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = (20.dp * thumbOffset))
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(thumbColor)
+        )
+    }
+}
+
+/** Thin-track Nothing OS 5.0 slider with round white thumb and accent active track. */
+@Composable
+fun NothingThinSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    onValueChangeFinished: (() -> Unit)? = null,
+    accentColor: Color = LaunchTokens.palette.accent
+) {
+    val palette = LaunchTokens.palette
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        onValueChangeFinished = onValueChangeFinished,
+        modifier = modifier,
+        colors = SliderDefaults.colors(
+            thumbColor = if (palette.isDark) OffWhiteSurface else Color.White,
+            activeTrackColor = accentColor,
+            inactiveTrackColor = palette.onSurface.copy(alpha = 0.16f)
+        )
+    )
 }
 
 /** Compact uppercase monospace section header with optional red indicator dot. */
@@ -314,75 +434,124 @@ fun SectionHeader(
     }
 }
 
-/** Grayscale high-contrast filter matrix for monochrome app icons. */
-val MonochromeIconFilter: ColorFilter = ColorFilter.colorMatrix(
-    ColorMatrix().apply { setToSaturation(0f) }
-)
+/** Builds a crisp high-contrast grayscale ColorFilter for monochrome app icons. */
+fun monochromeContrastFilter(contrast: Float): ColorFilter {
+    val sat = ColorMatrix().apply { setToSaturation(0f) }
+    val c = contrast.coerceIn(0.8f, 1.8f)
+    val translate = (-0.5f * c + 0.5f) * 255f
+    val ctr = ColorMatrix(
+        floatArrayOf(
+            c, 0f, 0f, 0f, translate,
+            0f, c, 0f, 0f, translate,
+            0f, 0f, c, 0f, translate,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    sat.timesAssign(ctr)
+    return ColorFilter.colorMatrix(sat)
+}
 
-/** Crisp rounded monochrome or original app icon with customizable shape, badge style, color & work badge. */
+/** Grayscale high-contrast filter matrix for monochrome app icons. */
+val MonochromeIconFilter: ColorFilter = monochromeContrastFilter(1.25f)
+
+/** Builds a tinted icon ColorFilter blending monochrome luminance toward the chosen tint color. */
+fun tintedIconFilter(tintColor: Color, strength: Float, contrast: Float): ColorFilter {
+    val s = strength.coerceIn(0f, 1f)
+    val c = contrast.coerceIn(0.8f, 1.8f)
+    val rT = tintColor.red
+    val gT = tintColor.green
+    val bT = tintColor.blue
+    // Grayscale luminance weights mixed with identity based on strength
+    val inv = 1f - s
+    val lr = 0.2126f * c
+    val lg = 0.7152f * c
+    val lb = 0.0722f * c
+    val m = floatArrayOf(
+        inv + s * lr * rT, s * lg * rT, s * lb * rT, 0f, 0f,
+        s * lr * gT, inv + s * lg * gT, s * lb * gT, 0f, 0f,
+        s * lr * bT, s * lg * bT, inv + s * lb * bT, 0f, 0f,
+        0f, 0f, 0f, 1f, 0f
+    )
+    return ColorFilter.colorMatrix(ColorMatrix(m))
+}
+
+/** Nothing OS 5.0 app icon: circle with centered 56% monochrome glyph, 4 style modes, sage-olive 10dp badge. */
 @Composable
 fun LaunchAppIcon(
     bitmap: Bitmap?,
     label: String,
     size: Dp,
     monochrome: Boolean,
+    monochromeGlyph: Bitmap? = null,
     overrideCode: String? = null,
     notificationCount: Int = 0,
     showNotificationBadge: Boolean = true,
     isWorkProfile: Boolean = false,
-    iconShape: com.example.data.IconShapeStyle = com.example.data.IconShapeStyle.CIRCLE,
-    badgeStyle: com.example.data.DotBadgeStyle = com.example.data.DotBadgeStyle.NUMBER,
-    badgeColor: Color = LaunchTokens.palette.accent,
+    iconShape: IconShapeStyle = IconShapeStyle.CIRCLE,
+    badgeStyle: DotBadgeStyle = DotBadgeStyle.DOT,
+    badgeColor: Color = SageOliveBadge,
+    iconStyleMode: IconStyleMode = LaunchTokens.palette.iconStyleMode,
     modifier: Modifier = Modifier
 ) {
     val palette = LaunchTokens.palette
+    val effectiveMode = when {
+        overrideCode == "ORIGINAL" -> IconStyleMode.ORIGINAL
+        !monochrome && iconStyleMode == IconStyleMode.TINTED -> IconStyleMode.ORIGINAL
+        else -> iconStyleMode
+    }
     val imageBitmap: ImageBitmap? = remember(bitmap) { bitmap?.asImageBitmap() }
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "iconScale"
-    )
+    val glyphBitmap: ImageBitmap? = remember(monochromeGlyph) { monochromeGlyph?.asImageBitmap() }
     val shape = remember(iconShape, size) {
         when (iconShape) {
-            com.example.data.IconShapeStyle.CIRCLE -> CircleShape
-            com.example.data.IconShapeStyle.ROUNDED_SQUARE -> RoundedCornerShape(size * 0.28f)
-            com.example.data.IconShapeStyle.SQUIRCLE -> RoundedCornerShape(size * 0.36f)
-            com.example.data.IconShapeStyle.SQUARE -> RoundedCornerShape(6.dp)
-            com.example.data.IconShapeStyle.DOT_MATRIX -> RoundedCornerShape(size * 0.24f)
+            IconShapeStyle.CIRCLE -> CircleShape
+            IconShapeStyle.ROUNDED_SQUARE -> RoundedCornerShape(size * 0.28f)
+            IconShapeStyle.SQUIRCLE -> RoundedCornerShape(size * 0.36f)
+            IconShapeStyle.SQUARE -> RoundedCornerShape(8.dp)
+            IconShapeStyle.DOT_MATRIX -> RoundedCornerShape(size * 0.24f)
         }
     }
 
+    val circleBg = when (effectiveMode) {
+        IconStyleMode.TINTED -> {
+            if (palette.iconTintEnabled) {
+                lerp(OffWhiteSurface, palette.iconTintColor, palette.iconTintStrength * 0.45f)
+            } else {
+                OffWhiteSurface
+            }
+        }
+        IconStyleMode.DARK_CIRCLES -> Color(0xFF1F1F1D)
+        IconStyleMode.OUTLINE_ONLY -> Color.Transparent
+        IconStyleMode.ORIGINAL -> Color.Transparent
+    }
+    val glyphTint = when (effectiveMode) {
+        IconStyleMode.TINTED -> Color(0xFF111111)
+        IconStyleMode.DARK_CIRCLES -> OffWhiteSurface
+        IconStyleMode.OUTLINE_ONLY -> palette.onSurface
+        IconStyleMode.ORIGINAL -> Color.Unspecified
+    }
+    val borderStroke = when (effectiveMode) {
+        IconStyleMode.OUTLINE_ONLY -> BorderStroke(1.25.dp, palette.onSurface.copy(alpha = 0.72f))
+        IconStyleMode.TINTED -> if (palette.iconBorderEnabled) BorderStroke(1.dp, palette.frostedOutline) else null
+        IconStyleMode.DARK_CIRCLES -> BorderStroke(1.dp, Color(0x1FFFFFFF))
+        IconStyleMode.ORIGINAL -> null
+    }
+
     Box(
-        modifier = modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            },
+        modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        val bgColor = if (monochrome) {
-            if (palette.isDark) Color(0xFF1A1A1A) else Color(0xFFEDEDED)
-        } else {
-            Color.Transparent
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(shape)
-                .background(bgColor)
-                .then(
-                    if (monochrome && palette.outlineThickness > 0.dp) {
-                        Modifier.border(palette.outlineThickness, palette.outline, shape)
-                    } else Modifier
-                ),
+                .background(circleBg)
+                .then(if (borderStroke != null) Modifier.border(borderStroke, shape) else Modifier),
             contentAlignment = Alignment.Center
         ) {
-            if (iconShape == com.example.data.IconShapeStyle.DOT_MATRIX) {
+            if (iconShape == IconShapeStyle.DOT_MATRIX) {
                 DotGridBackground(
                     modifier = Modifier.fillMaxSize(),
-                    dotColor = palette.onSurface.copy(alpha = 0.14f),
+                    dotColor = glyphTint.copy(alpha = if (effectiveMode == IconStyleMode.ORIGINAL) 0.10f else 0.14f),
                     spacing = 7.dp,
                     dotRadius = 0.9.dp
                 )
@@ -399,17 +568,17 @@ fun LaunchAppIcon(
                 overrideCode == "MONO_LETTER" -> {
                     Text(
                         text = label.take(1).uppercase(),
-                        fontFamily = SpaceMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = (size.value * 0.38f).sp,
-                        color = palette.onSurface
+                        fontFamily = GeistFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = (size.value * 0.42f).sp,
+                        color = if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint
                     )
                 }
                 overrideCode == "RING" -> {
                     Box(
                         modifier = Modifier
-                            .size(size * 0.56f)
-                            .border(2.5.dp, palette.onSurface, CircleShape)
+                            .size(size * 0.50f)
+                            .border(2.5.dp, if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint, CircleShape)
                     )
                 }
                 overrideCode == "GRID" -> {
@@ -419,33 +588,70 @@ fun LaunchAppIcon(
                                 repeat(2) {
                                     Box(
                                         modifier = Modifier
-                                            .size(size * 0.14f)
+                                            .size(size * 0.13f)
                                             .clip(CircleShape)
-                                            .background(palette.onSurface)
+                                            .background(if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint)
                                     )
                                 }
                             }
                         }
                     }
                 }
-                imageBitmap != null -> {
+                effectiveMode == IconStyleMode.ORIGINAL && imageBitmap != null -> {
                     Image(
                         bitmap = imageBitmap,
                         contentDescription = label,
                         contentScale = ContentScale.Crop,
-                        colorFilter = if (monochrome && overrideCode != "ORIGINAL") MonochromeIconFilter else null,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(if (monochrome) size * 0.13f else 0.dp)
+                            .padding(palette.iconPaddingDp.dp)
                             .clip(shape)
+                            .graphicsLayer {
+                                scaleX = palette.iconScale
+                                scaleY = palette.iconScale
+                            }
+                    )
+                }
+                glyphBitmap != null -> {
+                    // Single solid monochrome glyph centered at ~56% of the circle size
+                    Image(
+                        bitmap = glyphBitmap,
+                        contentDescription = label,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = ColorFilter.tint(glyphTint),
+                        modifier = Modifier
+                            .size(size * 0.56f)
+                            .graphicsLayer {
+                                scaleX = palette.iconScale
+                                scaleY = palette.iconScale
+                            }
+                    )
+                }
+                imageBitmap != null -> {
+                    val monoFilter = remember(palette.iconContrast, effectiveMode, glyphTint) {
+                        tintedIconFilter(glyphTint, 1f, palette.iconContrast)
+                    }
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = label,
+                        contentScale = ContentScale.Fit,
+                        colorFilter = monoFilter,
+                        modifier = Modifier
+                            .size(size * 0.56f)
+                            .clip(CircleShape)
+                            .graphicsLayer {
+                                scaleX = palette.iconScale
+                                scaleY = palette.iconScale
+                            }
                     )
                 }
                 else -> {
-                    Icon(
-                        imageVector = Icons.Outlined.Apps,
-                        contentDescription = label,
-                        tint = palette.onSurface,
-                        modifier = Modifier.size(size * 0.5f)
+                    Text(
+                        text = label.trim().take(1).uppercase().ifEmpty { "•" },
+                        fontFamily = GeistFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = (size.value * 0.42f).sp,
+                        color = if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint
                     )
                 }
             }
@@ -470,8 +676,8 @@ fun LaunchAppIcon(
             }
         }
 
-        if (showNotificationBadge && notificationCount > 0 && badgeStyle != com.example.data.DotBadgeStyle.HIDDEN) {
-            val showNum = badgeStyle == com.example.data.DotBadgeStyle.NUMBER && notificationCount > 0
+        if (showNotificationBadge && notificationCount > 0 && badgeStyle != DotBadgeStyle.HIDDEN) {
+            val showNum = badgeStyle == DotBadgeStyle.NUMBER && notificationCount > 0
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -489,9 +695,10 @@ fun LaunchAppIcon(
                 if (showNum) {
                     Text(
                         text = if (notificationCount > 99) "99" else notificationCount.toString(),
-                        color = Color.White,
+                        color = Color(0xFF111111),
                         fontSize = 8.sp,
-                        fontFamily = SpaceMonoFontFamily,
+                        fontFamily = GeistMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
                         lineHeight = 9.sp,
                         maxLines = 1
                     )

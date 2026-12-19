@@ -37,16 +37,20 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DirectionsWalk
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.Person
@@ -56,6 +60,7 @@ import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.Icon
@@ -93,6 +98,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.BatteryVisualStyle
 import com.example.data.BuiltInWidgetType
 import com.example.data.CalendarVisualStyle
+import com.example.data.CaptureItem
 import com.example.data.ClockVisualStyle
 import com.example.data.DotShapeStyle
 import com.example.data.FontChoice
@@ -104,15 +110,27 @@ import com.example.data.WeatherState
 import com.example.data.WidgetBgStyle
 import com.example.data.WidgetEntity
 import com.example.data.WidgetStyleConfig
+import com.example.services.AwayTimeState
+import com.example.services.AwayTimeTracker
 import com.example.services.DeviceTelemetryHelper
 import com.example.services.LaunchNotificationListenerService
 import com.example.services.SystemControlHelper
+import androidx.compose.material.icons.outlined.FlashlightOff
+import androidx.compose.material.icons.outlined.FlashlightOn
+import androidx.compose.material.icons.outlined.FiberManualRecord
 import com.example.ui.components.DotGridBackground
 import com.example.ui.components.DotMatrixText
 import com.example.ui.components.DotMatrixWeatherIcon
 import com.example.ui.components.FlatCard
+import com.example.ui.components.FrostedCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.theme.DotoFontFamily
+import com.example.ui.theme.GeistFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LaunchTokens
+import com.example.ui.theme.OffWhiteSurface
+import com.example.ui.theme.PlayfairDisplayFontFamily
+import com.example.ui.theme.SignalRed
 import com.example.ui.theme.SpaceMonoFontFamily
 import com.example.ui.theme.toFontFamily
 import kotlinx.coroutines.delay
@@ -136,6 +154,26 @@ private val DAILY_QUOTES = listOf(
     "PRECISION FEELS CALM."
 )
 
+@androidx.compose.runtime.Immutable
+data class WidgetCallbacks(
+    val onLongPressEdit: () -> Unit,
+    val onResize: (Int, Int) -> Unit,
+    val onDuplicate: () -> Unit = {},
+    val onRemove: () -> Unit,
+    val onRefreshWeather: () -> Unit,
+    val onAddTodo: (String) -> Unit,
+    val onToggleTodo: (Long, Boolean) -> Unit,
+    val onDeleteTodo: (Long) -> Unit,
+    val onMoveTodo: (Long, Boolean) -> Unit,
+    val onSaveNote: (String) -> Unit,
+    val onSavePinnedNote: (Int, String) -> Unit,
+    val onToggleStopwatch: () -> Unit,
+    val onResetStopwatch: () -> Unit,
+    val onLapStopwatch: () -> Unit,
+    val onOpenAwayTime: () -> Unit = {},
+    val onOpenCapture: () -> Unit = {}
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WidgetContainerCard(
@@ -154,49 +192,64 @@ fun WidgetContainerCard(
     stepsCount: Int,
     media: MediaTrackState,
     appWidgetHost: AppWidgetHost?,
-    onLongPressEdit: () -> Unit,
-    onResize: (Int, Int) -> Unit,
-    onRemove: () -> Unit,
-    onRefreshWeather: () -> Unit,
-    onAddTodo: (String) -> Unit,
-    onToggleTodo: (Long, Boolean) -> Unit,
-    onDeleteTodo: (Long) -> Unit,
-    onMoveTodo: (Long, Boolean) -> Unit,
-    onSaveNote: (String) -> Unit,
-    onSavePinnedNote: (Int, String) -> Unit,
-    onToggleStopwatch: () -> Unit,
-    onResetStopwatch: () -> Unit,
-    onLapStopwatch: () -> Unit,
+    awayState: AwayTimeState,
+    captures: List<CaptureItem>,
+    callbacks: WidgetCallbacks,
     modifier: Modifier = Modifier
 ) {
+    val onLongPressEdit = callbacks.onLongPressEdit
+    val onResize = callbacks.onResize
+    val onDuplicate = callbacks.onDuplicate
+    val onRemove = callbacks.onRemove
+    val onRefreshWeather = callbacks.onRefreshWeather
+    val onAddTodo = callbacks.onAddTodo
+    val onToggleTodo = callbacks.onToggleTodo
+    val onDeleteTodo = callbacks.onDeleteTodo
+    val onMoveTodo = callbacks.onMoveTodo
+    val onSaveNote = callbacks.onSaveNote
+    val onSavePinnedNote = callbacks.onSavePinnedNote
+    val onToggleStopwatch = callbacks.onToggleStopwatch
+    val onResetStopwatch = callbacks.onResetStopwatch
+    val onLapStopwatch = callbacks.onLapStopwatch
+    val onOpenAwayTime = callbacks.onOpenAwayTime
+    val onOpenCapture = callbacks.onOpenCapture
     val palette = LaunchTokens.palette
     val haptics = LocalHapticFeedback.current
     val fg = style.fgColorHex?.let { Color(it) } ?: palette.onSurface
     val accent = style.accentColorHex?.let { Color(it) } ?: palette.accent
-    val bgColor = when (style.bgStyle) {
-        WidgetBgStyle.SOLID -> palette.card.copy(alpha = 0.94f)
-        WidgetBgStyle.OUTLINE -> Color.Transparent
-        WidgetBgStyle.TRANSPARENT -> Color.Transparent
+    val effectiveAlpha = style.bgOpacity.coerceIn(0f, 1f)
+    val isTextStatus = widget.isBuiltIn && widget.builtInType == BuiltInWidgetType.TEXT_STATUS.name
+    val isRoundButton = widget.isBuiltIn && widget.builtInType == BuiltInWidgetType.TORCH_BUTTON.name
+    val bgColor = when {
+        isTextStatus -> Color.Transparent
+        style.bgStyle == WidgetBgStyle.SOLID -> palette.frostedCard.copy(alpha = if (effectiveAlpha > 0f) effectiveAlpha else 0.86f)
+        style.bgStyle == WidgetBgStyle.OUTLINE -> palette.frostedCard.copy(alpha = effectiveAlpha * 0.45f)
+        else -> palette.frostedCard.copy(alpha = if (effectiveAlpha > 0f) effectiveAlpha else 0.58f)
     }
     val borderColor = when {
         isEditMode -> accent
-        style.bgStyle == WidgetBgStyle.OUTLINE -> fg.copy(alpha = 0.45f)
-        style.bgStyle == WidgetBgStyle.TRANSPARENT -> Color.Transparent
-        else -> palette.outline
+        isTextStatus -> Color.Transparent
+        style.bgStyle == WidgetBgStyle.OUTLINE -> fg.copy(alpha = 0.35f)
+        else -> palette.frostedOutline
     }
-    val borderWidth = if (style.bgStyle == WidgetBgStyle.TRANSPARENT && !isEditMode) 0.dp else style.outlineThicknessDp.dp
+    val borderWidth = if (isTextStatus && !isEditMode) 0.dp else if (isRoundButton) 0.dp else style.outlineThicknessDp.coerceAtLeast(1f).dp
+    val cornerRadius = when {
+        isRoundButton -> 100.dp
+        widget.rowSpan >= 2 && widget.colSpan >= 4 -> palette.bigCardRadius
+        else -> style.cornerRadiusDp.coerceAtLeast(24).dp
+    }
 
     val minHeight = when (widget.rowSpan) {
-        1 -> 100.dp
+        1 -> 92.dp
         2 -> 166.dp
         3 -> 228.dp
         else -> 284.dp
     }
 
     Box(modifier = modifier) {
-        FlatCard(
-            cornerRadius = style.cornerRadiusDp.dp,
-            backgroundColor = bgColor,
+        FrostedCard(
+            cornerRadius = cornerRadius,
+            backgroundColor = if (isRoundButton) Color.Transparent else bgColor,
             borderColor = borderColor,
             outlineWidth = borderWidth,
             modifier = Modifier
@@ -212,7 +265,11 @@ fun WidgetContainerCard(
         ) {
             if (widget.isBuiltIn) {
                 when (widget.builtInType) {
-                    BuiltInWidgetType.CLOCK.name -> DotClockWidget(style, fg, accent)
+                    BuiltInWidgetType.TEXT_STATUS.name -> TextStatusWidget(settings, weather, style, fg, accent)
+                    BuiltInWidgetType.CLOCK.name -> DotClockWidget(style, fg, accent, weather = weather, batteryInfo = batteryInfo)
+                    BuiltInWidgetType.ANALOG_CLOCK.name -> AnalogClockWidget(style, fg, accent)
+                    BuiltInWidgetType.CALM_CLOCK.name -> CalmRadialClockWidget(fg, accent)
+                    BuiltInWidgetType.OUTLINE_CLOCK.name -> OutlineClockWidget(fg, accent)
                     BuiltInWidgetType.DATE.name -> DateWidget(style, fg, accent)
                     BuiltInWidgetType.WEATHER.name -> WeatherWidget(weather, style, fg, accent, onRefreshWeather)
                     BuiltInWidgetType.BATTERY.name -> BatteryWidget(batteryInfo, style, fg, accent)
@@ -243,13 +300,17 @@ fun WidgetContainerCard(
                         onReset = onResetStopwatch,
                         onLap = onLapStopwatch
                     )
+                    BuiltInWidgetType.RECORD_PILL.name -> RecordPillWidget(accent = accent, fg = fg, onOpenCapture = onOpenCapture)
+                    BuiltInWidgetType.TORCH_BUTTON.name -> TorchCircleWidget(fg = fg, accent = accent)
                     BuiltInWidgetType.MUSIC.name -> MusicWidget(media, style, fg, accent)
                     BuiltInWidgetType.COUNTDOWN.name -> CountdownWidget(style, fg, accent)
+                    BuiltInWidgetType.AWAY_TIME.name -> AwayTimeWidget(awayState, style, fg, accent, onOpenAwayTime)
+                    BuiltInWidgetType.CAPTURE.name -> CaptureWidget(captures, style, fg, accent, onOpenCapture)
                     BuiltInWidgetType.QUOTE.name -> QuoteWidget(style, fg, accent)
                     BuiltInWidgetType.STEPS.name -> StepsWidget(stepsCount, style, fg, accent)
                     BuiltInWidgetType.SYSTEM.name -> SystemUsageWidget(style, fg, accent)
                     BuiltInWidgetType.CONTACTS.name -> QuickContactsWidget(style, fg, accent)
-                    else -> DotClockWidget(style, fg, accent)
+                    else -> DotClockWidget(style, fg, accent, weather = weather, batteryInfo = batteryInfo)
                 }
             } else {
                 val context = LocalContext.current
@@ -274,6 +335,29 @@ fun WidgetContainerCard(
         }
 
         if (isEditMode) {
+            // 4 dot resize handles on corners
+            val dotMod = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(accent)
+                .border(1.5.dp, Color.White, CircleShape)
+            Box(modifier = Modifier.align(Alignment.TopStart).padding(2.dp).then(dotMod))
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .then(dotMod)
+                    .clickable { onResize(if (widget.colSpan >= 4) -2 else 2, 0) }
+            )
+            Box(modifier = Modifier.align(Alignment.BottomStart).padding(2.dp).then(dotMod))
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(2.dp)
+                    .then(dotMod)
+                    .clickable { onResize(if (widget.colSpan >= 4) -2 else 2, if (widget.rowSpan >= 2) -1 else 1) }
+            )
+            // Mini toolbar: Settings, Duplicate, Remove
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -283,21 +367,13 @@ fun WidgetContainerCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onLongPressEdit) {
-                    Icon(Icons.Outlined.Edit, contentDescription = "Widget settings", tint = palette.onInverseSurface, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Edit, contentDescription = "Widget settings", tint = palette.onInverseSurface, modifier = Modifier.size(15.dp))
                 }
-                IconButton(onClick = { onResize(if (widget.colSpan >= 4) -2 else 2, 0) }) {
-                    Icon(
-                        imageVector = if (widget.colSpan >= 4) Icons.Outlined.UnfoldLess else Icons.Outlined.UnfoldMore,
-                        contentDescription = "Resize width",
-                        tint = palette.onInverseSurface,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                IconButton(onClick = { onResize(0, if (widget.rowSpan >= 3) -1 else 1) }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "Toggle height", tint = palette.onInverseSurface, modifier = Modifier.size(16.dp))
+                IconButton(onClick = onDuplicate) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Duplicate widget", tint = palette.onInverseSurface, modifier = Modifier.size(15.dp))
                 }
                 IconButton(onClick = onRemove) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Remove widget", tint = accent, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.Close, contentDescription = "Remove widget", tint = accent, modifier = Modifier.size(15.dp))
                 }
             }
         }
@@ -305,13 +381,19 @@ fun WidgetContainerCard(
 }
 
 @Composable
-private fun DotClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
+private fun DotClockWidget(
+    style: WidgetStyleConfig,
+    fg: Color,
+    accent: Color,
+    weather: WeatherState = WeatherState(),
+    batteryInfo: Pair<Int, Boolean> = 0 to false
+) {
     val palette = LaunchTokens.palette
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(style.clockShowSeconds) {
         while (true) {
             now = System.currentTimeMillis()
-            delay(if (style.clockShowSeconds) 1000L else 1000L)
+            delay(1000L)
         }
     }
     val date = remember(now / 1000L) { Date(now) }
@@ -335,9 +417,109 @@ private fun DotClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
     }
 
     Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
-        DotGridBackground(modifier = Modifier.matchParentSize(), dotColor = palette.dotSubtle.copy(alpha = 0.45f))
+        if (style.bgStyle != WidgetBgStyle.TRANSPARENT) {
+            DotGridBackground(modifier = Modifier.matchParentSize(), dotColor = palette.dotSubtle.copy(alpha = 0.4f))
+        }
 
         when (style.clockStyle) {
+            ClockVisualStyle.GOOEY -> {
+                // Original playful bold blob numerals that gently morph/wobble when the minute changes
+                val minuteKey = (now / 60_000L)
+                val pulse by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if ((minuteKey % 2L) == 0L) 1f else 0.94f,
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.38f, stiffness = 240f),
+                    label = "gooeyPulse"
+                )
+                val tilt by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if ((minuteKey % 2L) == 0L) -1.5f else 1.5f,
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.42f, stiffness = 220f),
+                    label = "gooeyTilt"
+                )
+                Column(
+                    modifier = Modifier.align(Alignment.CenterStart),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        timeStr.forEachIndexed { idx, ch ->
+                            val isColon = ch == ':'
+                            if (isColon) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 2.dp)) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (secBlink) accent else fg.copy(alpha = 0.55f)))
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (secBlink) fg else accent.copy(alpha = 0.65f)))
+                                }
+                            } else {
+                                val rShape = if ((idx + minuteKey.toInt()) % 2 == 0) RoundedCornerShape(18.dp, 26.dp, 20.dp, 28.dp)
+                                else RoundedCornerShape(26.dp, 16.dp, 26.dp, 18.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = (42f * pulse).dp, height = (54f / pulse.coerceAtLeast(0.88f)).dp)
+                                        .clip(rShape)
+                                        .background(if (idx == 0) accent else fg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = ch.toString(),
+                                        fontFamily = style.fontChoice.toFontFamily(),
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = (28f * style.fontScale.multiplier).sp,
+                                        color = if (idx == 0) Color.White else palette.background
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (style.clockShowDate || style.clockShowWeekday) {
+                        Text(
+                            text = listOfNotNull(if (style.clockShowWeekday) weekdayStr else null, if (style.clockShowDate) dateStr else null, dualStr).joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.muted
+                        )
+                    }
+                }
+            }
+            ClockVisualStyle.MICROGRAPHICS -> {
+                // Original clean hardware-style clock with micro dot-labels for date, battery, and weather
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            MicroDotPill("$weekdayStr $dateStr", fg = fg, dotColor = accent)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            MicroDotPill("${batteryInfo.first}%", fg = fg, dotColor = if (batteryInfo.second) accent else fg.copy(alpha = 0.5f))
+                            if (weather.tempC != null) {
+                                MicroDotPill("${weather.tempC}°", fg = fg, dotColor = accent)
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = timeStr,
+                            fontFamily = SpaceMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = (42f * style.fontScale.multiplier).sp,
+                            letterSpacing = (-1.5).sp,
+                            color = fg
+                        )
+                        if (style.clockShowAmPm) {
+                            Text(amPm, fontFamily = SpaceMonoFontFamily, fontSize = 11.sp, color = accent, modifier = Modifier.padding(bottom = 8.dp))
+                        }
+                    }
+                    // Precision micro-tick rule bar
+                    Canvas(modifier = Modifier.fillMaxWidth().height(10.dp)) {
+                        val ticks = 28
+                        val step = size.width / ticks
+                        for (i in 0..ticks) {
+                            val major = i % 7 == 0
+                            drawLine(
+                                color = if (i == (now / 2000L % ticks).toInt()) accent else fg.copy(alpha = if (major) 0.55f else 0.2f),
+                                start = Offset(i * step, if (major) 0f else 4f),
+                                end = Offset(i * step, size.height),
+                                strokeWidth = if (major) 2f else 1f
+                            )
+                        }
+                    }
+                }
+            }
             ClockVisualStyle.ANALOG_DOT -> {
                 val cal = Calendar.getInstance().apply { time = date }
                 val hr = cal.get(Calendar.HOUR)
@@ -401,21 +583,36 @@ private fun DotClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
                     if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelMedium, color = palette.muted)
                 }
             }
+            ClockVisualStyle.CALM_RADIAL -> CalmRadialClockWidget(fg = fg, accent = accent)
+            ClockVisualStyle.OUTLINE_RING -> OutlineClockWidget(fg = fg, accent = accent)
             ClockVisualStyle.DIGITAL_DOT -> {
-                Column(modifier = Modifier.align(Alignment.CenterStart), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DotMatrixText(
-                            text = timeStr,
-                            dotSize = (if (style.clockShowSeconds) style.dotSizeDp * 0.72f else style.dotSizeDp).coerceIn(2.6f, 7f).dp,
-                            dotGap = style.dotSpacingDp.coerceIn(0.8f, 3f).dp,
-                            charGap = 5.dp,
-                            color = fg,
-                            accentCharIndices = if (secBlink) setOf(2, 5) else emptySet(),
-                            accentColor = accent,
-                            squareDots = style.dotShape == DotShapeStyle.SQUARE
+                // Stacked Doto tall numerals when compact, classic horizontal when wide
+                val parts = timeStr.split(":")
+                val hh = parts.getOrElse(0) { "12" }
+                val mm = parts.getOrElse(1) { "00" }
+                Column(
+                    modifier = Modifier.align(Alignment.CenterStart),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = hh,
+                        fontFamily = DotoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = (46f * style.fontScale.multiplier).sp,
+                        lineHeight = (44f * style.fontScale.multiplier).sp,
+                        color = fg
+                    )
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = mm,
+                            fontFamily = DotoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = (46f * style.fontScale.multiplier).sp,
+                            lineHeight = (44f * style.fontScale.multiplier).sp,
+                            color = fg.copy(alpha = 0.88f)
                         )
                         if (style.clockShowAmPm) {
-                            Text(amPm, fontFamily = SpaceMonoFontFamily, fontSize = 11.sp, color = accent, modifier = Modifier.padding(bottom = 2.dp))
+                            Text(amPm, fontFamily = GeistMonoFontFamily, fontSize = 11.sp, color = accent, modifier = Modifier.padding(bottom = 8.dp))
                         }
                     }
                     val sub = listOfNotNull(
@@ -424,7 +621,7 @@ private fun DotClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
                         dualStr
                     ).joinToString(" · ")
                     if (sub.isNotEmpty()) {
-                        Text(sub, style = MaterialTheme.typography.labelLarge, fontFamily = style.fontChoice.toFontFamily(), color = palette.muted)
+                        Text(sub, fontFamily = GeistMonoFontFamily, fontSize = 10.sp, letterSpacing = 0.7.sp, color = palette.muted)
                     }
                 }
             }
@@ -433,29 +630,48 @@ private fun DotClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
 }
 
 @Composable
+private fun MicroDotPill(text: String, fg: Color, dotColor: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.size(5.dp).clip(CircleShape).background(dotColor))
+        Text(text, fontFamily = GeistMonoFontFamily, fontSize = 9.sp, letterSpacing = 0.6.sp, color = fg.copy(alpha = 0.85f))
+    }
+}
+
+/** Nothing OS 5.0 Date widget: huge Playfair Display serif day number + red serif weekday top-right. */
+@Composable
 private fun DateWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
     val palette = LaunchTokens.palette
     val now = remember { Date() }
-    val dayNum = SimpleDateFormat("dd", Locale.getDefault()).format(now)
-    val month = SimpleDateFormat("MMM", Locale.getDefault()).format(now).uppercase()
-    val weekday = SimpleDateFormat("EEEE", Locale.getDefault()).format(now).uppercase()
+    val dayNum = SimpleDateFormat("d", Locale.getDefault()).format(now)
+    val weekday = SimpleDateFormat("EEE", Locale.getDefault()).format(now)
+    val month = SimpleDateFormat("MMMM", Locale.getDefault()).format(now)
 
-    Row(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        DotMatrixText(
-            text = dayNum,
-            dotSize = style.dotSizeDp.coerceIn(3f, 5.8f).dp,
-            dotGap = style.dotSpacingDp.coerceIn(0.8f, 2.2f).dp,
-            color = fg,
-            squareDots = style.dotShape == DotShapeStyle.SQUARE
+    Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Text(
+            text = weekday,
+            fontFamily = PlayfairDisplayFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = 16.sp,
+            color = SignalRed,
+            modifier = Modifier.align(Alignment.TopEnd)
         )
-        Column(horizontalAlignment = Alignment.End) {
-            Text(month, fontFamily = SpaceMonoFontFamily, fontSize = 13.sp, color = accent)
-            Text(weekday, fontFamily = style.fontChoice.toFontFamily(), fontSize = 9.sp, color = palette.muted, maxLines = 1)
-        }
+        Text(
+            text = dayNum,
+            fontFamily = PlayfairDisplayFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = (64f * style.fontScale.multiplier).sp,
+            lineHeight = (62f * style.fontScale.multiplier).sp,
+            color = fg,
+            modifier = Modifier.align(Alignment.BottomStart)
+        )
+        Text(
+            text = month.uppercase(),
+            fontFamily = GeistMonoFontFamily,
+            fontSize = 10.sp,
+            letterSpacing = 0.7.sp,
+            color = palette.muted,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 8.dp)
+        )
     }
 }
 
@@ -484,10 +700,10 @@ private fun WeatherWidget(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DotMatrixWeatherIcon(weather.conditionCode, color = fg, accentColor = accent, dotSize = 2.6.dp)
+                DotMatrixWeatherIcon(weather.conditionCode, color = fg, accentColor = accent, dotSize = 2.8.dp)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(weather.city.uppercase(), style = MaterialTheme.typography.labelSmall, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(fmt(weather.tempC), fontFamily = style.fontChoice.toFontFamily(), fontSize = (22f * style.fontScale.multiplier).sp, color = fg)
+                    Text(weather.city.uppercase(), fontFamily = GeistMonoFontFamily, fontSize = 10.sp, letterSpacing = 0.65.sp, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(fmt(weather.tempC), fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = (24f * style.fontScale.multiplier).sp, color = fg)
                 }
                 Icon(Icons.Outlined.Refresh, contentDescription = "Refresh weather", tint = palette.muted, modifier = Modifier.size(14.dp))
             }
@@ -963,26 +1179,483 @@ private fun MusicWidget(media: MediaTrackState, style: WidgetStyleConfig, fg: Co
 
 @Composable
 private fun CountdownWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
+    // Dot-ring homescreen countdown timer with 1, 5, 10, 25 min presets
     val palette = LaunchTokens.palette
-    val daysLeft = ((style.countdownTargetMillis - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0L)
+    var totalSec by remember { mutableLongStateOf(5 * 60L) }
+    var remainingSec by remember { mutableLongStateOf(5 * 60L) }
+    var running by remember { mutableStateOf(false) }
+
+    LaunchedEffect(running) {
+        while (running && remainingSec > 0L) {
+            delay(1000L)
+            remainingSec = (remainingSec - 1L).coerceAtLeast(0L)
+            if (remainingSec == 0L) running = false
+        }
+    }
+
+    val progress = if (totalSec > 0L) remainingSec.toFloat() / totalSec.toFloat() else 0f
+    val formatted = String.format(Locale.US, "%02d:%02d", remainingSec / 60L, remainingSec % 60L)
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable {
+                if (remainingSec == 0L) remainingSec = totalSec
+                running = !running
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(modifier = Modifier.size(62.dp), contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val dots = 24
+                val rad = size.minDimension / 2f - 6f
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val litCount = (progress * dots).roundToInt()
+                for (i in 0 until dots) {
+                    val angle = ((i.toFloat() / dots) * 360f - 90f) * PI / 180.0
+                    val px = cx + (rad * cos(angle)).toFloat()
+                    val py = cy + (rad * sin(angle)).toFloat()
+                    val lit = i < litCount
+                    drawCircle(
+                        color = if (lit) (if (running) accent else fg) else fg.copy(alpha = 0.18f),
+                        radius = if (lit) 3.0f else 2.0f,
+                        center = Offset(px, py)
+                    )
+                }
+            }
+            Text(formatted, fontFamily = SpaceMonoFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = fg)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(if (running) "TIMER" else "TAP START", style = MaterialTheme.typography.labelSmall, fontSize = 8.sp, color = if (running) accent else palette.muted)
+                Text("RST", fontFamily = SpaceMonoFontFamily, fontSize = 8.sp, color = palette.muted, modifier = Modifier.clickable { running = false; remainingSec = totalSec })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(1, 5, 10, 25).forEach { mins ->
+                    val active = totalSec == mins * 60L
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) accent else palette.elevated)
+                            .clickable {
+                                running = false
+                                totalSec = mins * 60L
+                                remainingSec = mins * 60L
+                            }
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text("${mins}m", fontFamily = SpaceMonoFontFamily, fontSize = 8.sp, color = if (active) Color.White else fg)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Nothing OS 5.0 Away widget: barcode-style bar chart, "Away" label, duration in Playfair Display serif, asterisk icon. */
+@Composable
+private fun AwayTimeWidget(
+    awayState: AwayTimeState,
+    style: WidgetStyleConfig,
+    fg: Color,
+    accent: Color,
+    onOpen: () -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val bars = remember(awayState.dailyStats) {
+        val src = awayState.dailyStats.map { it.longestBreakMs }.ifEmpty { listOf(0L, 0L, 0L, 0L, 0L, 0L, 0L) }
+        val maxV = src.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+        src.map { (it.toFloat() / maxV.toFloat()).coerceIn(0.18f, 1f) }
+    }
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxSize().clickable(onClick = onOpen).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(Icons.Outlined.Event, null, tint = accent, modifier = Modifier.size(13.dp))
-            Text(style.countdownTitle.uppercase(), style = MaterialTheme.typography.labelSmall, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            DotMatrixText(
-                text = daysLeft.toString().padStart(2, '0'),
-                dotSize = style.dotSizeDp.coerceIn(2.6f, 4.4f).dp,
-                dotGap = style.dotSpacingDp.coerceIn(0.8f, 1.8f).dp,
-                color = fg,
-                squareDots = style.dotShape == DotShapeStyle.SQUARE
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Away",
+                fontFamily = GeistFontFamily,
+                fontSize = 12.sp,
+                color = palette.muted
             )
-            Text("DAYS", style = MaterialTheme.typography.labelSmall, color = accent, modifier = Modifier.padding(bottom = 2.dp))
+            Text(
+                text = "*",
+                fontFamily = DotoFontFamily,
+                fontSize = 16.sp,
+                color = fg
+            )
         }
+        // Barcode-style thin vertical bars
+        Row(
+            modifier = Modifier.fillMaxWidth().height(20.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            bars.forEachIndexed { idx, frac ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height((20f * frac).dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(if (idx == bars.lastIndex) accent else fg.copy(alpha = 0.72f))
+                )
+            }
+        }
+        Text(
+            text = AwayTimeTracker.formatDuration(awayState.longestTodayMs),
+            fontFamily = PlayfairDisplayFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = (24f * style.fontScale.multiplier).sp,
+            color = fg
+        )
+    }
+}
+
+/** Nothing OS 5.0 Text Status Widget: multi-line uppercase mono with filled/outlined pills and dot glyphs. */
+@Composable
+private fun TextStatusWidget(
+    settings: LauncherSettings,
+    weather: WeatherState,
+    style: WidgetStyleConfig,
+    fg: Color,
+    accent: Color
+) {
+    val context = LocalContext.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(15_000L)
+        }
+    }
+    val date = remember(now / 60_000L) { Date(now) }
+    val dow = SimpleDateFormat("EEE", Locale.getDefault()).format(date).uppercase()
+    val day = SimpleDateFormat("dd", Locale.getDefault()).format(date)
+    val mon = SimpleDateFormat("MMM", Locale.getDefault()).format(date).uppercase()
+    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+    val tempVal = weather.tempC?.let { if (style.weatherUseFahrenheit) "${((it * 9f / 5f) + 32f).roundToInt()}" else "$it" } ?: "--"
+    val unit = if (style.weatherUseFahrenheit) "F" else "C"
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
+    ) {
+        if (settings.textStatusShowDate) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.clickable {
+                    runCatching { context.startActivity(android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }
+            ) {
+                StatusMonoWord(dow, fg)
+                StatusPillFilled(day, fg)
+                StatusPillOutlined(mon, fg)
+                StatusMonoWord(time, fg)
+            }
+        }
+        if (settings.textStatusShowWeather) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusMonoWord("${tempVal}°", fg)
+                StatusPillFilled(unit, fg)
+                Text("✸", fontFamily = DotoFontFamily, fontSize = 13.sp, color = accent)
+                StatusPillOutlined(weather.conditionLabel.uppercase().ifEmpty { "CLEAR" }, fg)
+            }
+        }
+        if (settings.textStatusShowEvent) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.clickable {
+                    runCatching {
+                        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_APP_CALENDAR).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    }
+                }
+            ) {
+                StatusMonoWord(style.countdownTitle.ifBlank { "TODAY FOCUS" }.uppercase().take(18), fg)
+                StatusPillOutlined("→", fg)
+            }
+        }
+        if (settings.textStatusShowCountdown) {
+            val minsLeft = (((style.countdownTargetMillis - now).coerceAtLeast(0L)) / 60_000L)
+            val label = when {
+                minsLeft >= 1440 -> "${minsLeft / 1440}D"
+                minsLeft >= 60 -> "${minsLeft / 60}H"
+                else -> "${minsLeft}MIN"
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusMonoWord("STARTING", fg)
+                StatusPillFilled(label, fg)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusMonoWord(text: String, fg: Color) {
+    Text(
+        text = text,
+        fontFamily = GeistMonoFontFamily,
+        fontSize = 13.sp,
+        letterSpacing = 0.8.sp,
+        color = fg,
+        maxLines = 1
+    )
+}
+
+@Composable
+private fun StatusPillFilled(text: String, fg: Color) {
+    val bg = if (fg == Color.White || fg == OffWhiteSurface) OffWhiteSurface else Color(0xFF111111)
+    val textColor = if (bg == OffWhiteSurface) Color(0xFF111111) else OffWhiteSurface
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .padding(horizontal = 9.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = text,
+            fontFamily = GeistMonoFontFamily,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.6.sp,
+            color = textColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun StatusPillOutlined(text: String, fg: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .border(1.dp, fg.copy(alpha = 0.65f), RoundedCornerShape(50))
+            .padding(horizontal = 9.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = text,
+            fontFamily = GeistMonoFontFamily,
+            fontSize = 12.sp,
+            letterSpacing = 0.6.sp,
+            color = fg,
+            maxLines = 1
+        )
+    }
+}
+
+/** Round frosted analog clock with thick rounded hands, thin second hand, and accent dot at bottom. */
+@Composable
+private fun AnalogClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val cal = remember(now / 1000L) { Calendar.getInstance().apply { timeInMillis = now } }
+    val hr = cal.get(Calendar.HOUR)
+    val min = cal.get(Calendar.MINUTE)
+    val sec = cal.get(Calendar.SECOND)
+    Box(modifier = Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(116.dp)) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val r = size.minDimension / 2f - 4f
+            drawCircle(color = fg.copy(alpha = 0.12f), radius = r, style = Stroke(width = 2f))
+            // Bottom accent dot
+            drawCircle(color = accent, radius = 4.5f, center = Offset(cx, cy + r - 10f))
+            val hrA = ((hr + min / 60.0) * 30.0 - 90.0) * PI / 180.0
+            val minA = (min * 6.0 - 90.0) * PI / 180.0
+            val secA = (sec * 6.0 - 90.0) * PI / 180.0
+            drawLine(fg, Offset(cx, cy), Offset(cx + (r * 0.48f * cos(hrA)).toFloat(), cy + (r * 0.48f * sin(hrA)).toFloat()), strokeWidth = 10f, cap = StrokeCap.Round)
+            drawLine(fg, Offset(cx, cy), Offset(cx + (r * 0.72f * cos(minA)).toFloat(), cy + (r * 0.72f * sin(minA)).toFloat()), strokeWidth = 7f, cap = StrokeCap.Round)
+            if (style.clockShowSeconds) {
+                drawLine(accent, Offset(cx, cy), Offset(cx + (r * 0.80f * cos(secA)).toFloat(), cy + (r * 0.80f * sin(secA)).toFloat()), strokeWidth = 2.5f, cap = StrokeCap.Round)
+            }
+            drawCircle(color = accent, radius = 5f, center = Offset(cx, cy))
+        }
+    }
+}
+
+/** Calm clock: frosted square with 8 thin radial pulsing lines. */
+@Composable
+private fun CalmRadialClockWidget(fg: Color, accent: Color) {
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            tick++
+        }
+    }
+    val activeIdx = (tick % 8L).toInt()
+    Box(modifier = Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(110.dp)) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val inner = size.minDimension * 0.14f
+            val outer = size.minDimension * 0.46f
+            for (i in 0 until 8) {
+                val a = (i * 45.0 - 90.0) * PI / 180.0
+                val isLit = i == activeIdx
+                val len = if (isLit) outer else outer * 0.86f
+                drawLine(
+                    color = if (isLit) accent else fg.copy(alpha = 0.55f),
+                    start = Offset(cx + (inner * cos(a)).toFloat(), cy + (inner * sin(a)).toFloat()),
+                    end = Offset(cx + (len * cos(a)).toFloat(), cy + (len * sin(a)).toFloat()),
+                    strokeWidth = if (isLit) 3.5f else 2f,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+    }
+}
+
+/** Outline clock: thin colored ring + single diagonal bar indicating hour angle. */
+@Composable
+private fun OutlineClockWidget(fg: Color, accent: Color) {
+    val cal = remember { Calendar.getInstance() }
+    val angleDeg = (cal.get(Calendar.HOUR) * 30f + cal.get(Calendar.MINUTE) * 0.5f - 90f)
+    val rad = angleDeg * PI / 180.0
+    Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(106.dp)) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val r = size.minDimension / 2f - 6f
+            drawCircle(color = accent, radius = r, style = Stroke(width = 3f))
+            drawLine(
+                color = fg,
+                start = Offset(cx - (r * 0.65f * cos(rad)).toFloat(), cy - (r * 0.65f * sin(rad)).toFloat()),
+                end = Offset(cx + (r * 0.65f * cos(rad)).toFloat(), cy + (r * 0.65f * sin(rad)).toFloat()),
+                strokeWidth = 3f,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/** Record pill: red round icon + "REC" in Doto/mono, tap opens voice Capture. */
+@Composable
+private fun RecordPillWidget(accent: Color, fg: Color, onOpenCapture: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(onClick = onOpenCapture)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(44.dp).clip(CircleShape).background(accent),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Outlined.FiberManualRecord, contentDescription = "Record voice note", tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+        Text(
+            text = "REC",
+            fontFamily = DotoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 22.sp,
+            letterSpacing = 1.4.sp,
+            color = fg
+        )
+    }
+}
+
+/** Round frosted Torch button, tinted with accent when on. */
+@Composable
+private fun TorchCircleWidget(fg: Color, accent: Color) {
+    val context = LocalContext.current
+    val palette = LaunchTokens.palette
+    var isOn by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(if (isOn) accent else palette.frostedCard)
+                .border(1.dp, if (isOn) accent else palette.frostedOutline, CircleShape)
+                .clickable {
+                    val next = !isOn
+                    val ok = SystemControlHelper.setTorch(context, next)
+                    if (ok) isOn = next
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isOn) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
+                contentDescription = "Toggle flashlight",
+                tint = if (isOn) Color.White else fg,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CaptureWidget(
+    captures: List<CaptureItem>,
+    style: WidgetStyleConfig,
+    fg: Color,
+    accent: Color,
+    onOpen: () -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val latest = captures.firstOrNull()
+    Column(
+        modifier = Modifier.fillMaxSize().clickable(onClick = onOpen).padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+                Text("CAPTURE · ${captures.size}", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+            }
+            Text("OPEN", fontFamily = SpaceMonoFontFamily, fontSize = 9.sp, color = accent)
+        }
+        Text(
+            text = latest?.text ?: "Tap to capture a quick note, voice memo, or photo.",
+            fontFamily = style.fontChoice.toFontFamily(),
+            fontSize = 14.sp,
+            color = if (latest != null) fg else palette.muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CaptureQuickPill(Icons.Outlined.EditNote, "Note", fg)
+            CaptureQuickPill(Icons.Outlined.Mic, "Voice", accent)
+            CaptureQuickPill(Icons.Outlined.Event, "Tag", fg)
+        }
+    }
+}
+
+@Composable
+private fun CaptureQuickPill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color) {
+    val palette = LaunchTokens.palette
+    Row(
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(palette.elevated.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+        Text(label, fontFamily = SpaceMonoFontFamily, fontSize = 9.sp, color = palette.onSurface)
     }
 }
 
@@ -1178,13 +1851,47 @@ fun WidgetPickerScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text(type.label.uppercase(), style = MaterialTheme.typography.titleMedium, fontFamily = SpaceMonoFontFamily, color = palette.onSurface)
-                                Text("${type.defaultColSpan}×${type.defaultRowSpan} · LONG-PRESS TO CUSTOMIZE", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                            // Live mini preview chip
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 66.dp, height = 44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.elevated)
+                                    .border(1.dp, palette.outline, RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when (type) {
+                                    BuiltInWidgetType.TEXT_STATUS -> Text("WED 18", fontFamily = GeistMonoFontFamily, fontSize = 9.sp, letterSpacing = 0.6.sp, color = palette.onSurface)
+                                    BuiltInWidgetType.CLOCK -> Text("10:08", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.onSurface)
+                                    BuiltInWidgetType.DATE -> Text("18", fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = SignalRed)
+                                    BuiltInWidgetType.ANALOG_CLOCK -> Box(Modifier.size(26.dp).border(1.5.dp, palette.onSurface, CircleShape), contentAlignment = Alignment.Center) { Box(Modifier.size(4.dp).background(SignalRed, CircleShape)) }
+                                    BuiltInWidgetType.CALM_CLOCK -> Box(Modifier.size(26.dp).background(palette.onSurface.copy(alpha = 0.12f), CircleShape), contentAlignment = Alignment.Center) { Box(Modifier.size(10.dp).background(palette.onSurface, CircleShape)) }
+                                    BuiltInWidgetType.OUTLINE_CLOCK -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = palette.onSurface, modifier = Modifier.size(22.dp))
+                                    BuiltInWidgetType.WEATHER -> DotMatrixWeatherIcon(0, color = palette.onSurface, accentColor = palette.accent, dotSize = 2.2.dp)
+                                    BuiltInWidgetType.BATTERY -> Text("92%", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.onSurface)
+                                    BuiltInWidgetType.RECORD_PILL -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { Icon(Icons.Outlined.FiberManualRecord, null, tint = SignalRed, modifier = Modifier.size(10.dp)); Text("REC", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = palette.onSurface) }
+                                    BuiltInWidgetType.TORCH_BUTTON -> Icon(Icons.Outlined.FlashlightOn, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.COUNTDOWN -> Icon(Icons.Outlined.Timer, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.AWAY_TIME -> Icon(Icons.Outlined.Bedtime, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.CAPTURE -> Icon(Icons.Outlined.Mic, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.MUSIC -> Icon(Icons.Outlined.MusicNote, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.CALENDAR -> Icon(Icons.Outlined.CalendarToday, null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
+                                    BuiltInWidgetType.TODO -> Icon(Icons.Outlined.CheckCircle, null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
+                                    BuiltInWidgetType.NOTES -> Icon(Icons.Outlined.EditNote, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.STOPWATCH -> Text("00:42", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.onSurface)
+                                    BuiltInWidgetType.QUOTE -> Icon(Icons.Outlined.FormatQuote, null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.STEPS -> Icon(Icons.Outlined.DirectionsWalk, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.SYSTEM -> Icon(Icons.Outlined.Memory, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                                    BuiltInWidgetType.CONTACTS -> Icon(Icons.Outlined.Person, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(type.label, style = MaterialTheme.typography.titleMedium, fontFamily = GeistFontFamily, color = palette.onSurface)
+                                Text("${type.defaultColSpan}×${type.defaultRowSpan} · FROSTED GLASS", style = MaterialTheme.typography.labelSmall, fontFamily = GeistMonoFontFamily, letterSpacing = 0.7.sp, color = palette.muted)
                             }
                             Surface(
                                 shape = CircleShape,

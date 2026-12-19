@@ -60,18 +60,31 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.ActiveOverlay
 import com.example.data.AppInfo
+import com.example.data.GestureAction
+import com.example.data.GestureBinding
+import com.example.data.GestureType
 import com.example.data.LauncherSettings
 import com.example.data.PermissionKind
 import com.example.data.PermissionStatus
 import com.example.data.SwipeDownAction
 import com.example.data.ThemeMode
+import com.example.data.deserializeGestureMap
+import com.example.data.serializeGestureMap
 import com.example.services.PermissionHelper
 import com.example.services.SystemControlHelper
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.example.data.IconStyleMode
 import com.example.ui.components.DotGridBackground
 import com.example.ui.components.FlatCard
+import com.example.ui.components.FrostedCard
 import com.example.ui.components.LaunchAppIcon
 import com.example.ui.components.MonoPillChip
+import com.example.ui.components.NothingThinSlider
+import com.example.ui.components.NothingToggleSwitch
 import com.example.ui.components.SectionHeader
+import com.example.ui.theme.GeistFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LaunchTokens
 import com.example.ui.theme.SpaceMonoFontFamily
 import kotlinx.coroutines.launch
@@ -152,7 +165,13 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("SETTINGS", style = MaterialTheme.typography.headlineMedium, fontFamily = SpaceMonoFontFamily, color = palette.onSurface)
+                Text(
+                    text = "Settings",
+                    fontFamily = GeistFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 28.sp,
+                    color = palette.onSurface
+                )
                 IconButton(onClick = onClose, modifier = Modifier.testTag("close_settings_button")) {
                     Icon(Icons.Outlined.Close, contentDescription = "Close Settings", tint = palette.onSurface)
                 }
@@ -226,31 +245,73 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    Text("ICON STYLE", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        IconStyleMode.entries.forEach { mode ->
+                            MonoPillChip(
+                                label = mode.label,
+                                selected = settings.iconStyleMode == mode,
+                                useAccent = settings.iconStyleMode == mode,
+                                onClick = {
+                                    onUpdateSettings {
+                                        it.copy(
+                                            iconStyleMode = mode,
+                                            monochromeIcons = mode != IconStyleMode.ORIGINAL
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                     SettingSwitchRow(
                         title = "Monochrome icons",
                         subtitle = "Turn off to show original colorful icons",
                         checked = settings.monochromeIcons,
-                        onCheckedChange = { onUpdateSettings { s -> s.copy(monochromeIcons = it) } }
+                        onCheckedChange = {
+                            onUpdateSettings { s ->
+                                s.copy(
+                                    monochromeIcons = it,
+                                    iconStyleMode = if (it) IconStyleMode.TINTED else IconStyleMode.ORIGINAL
+                                )
+                            }
+                        }
                     )
                     SettingSwitchRow(
                         title = "Home labels",
-                        subtitle = "Show app and folder names on Home",
+                        subtitle = "Hidden by default for a clean Nothing look",
                         checked = settings.showLabelsOnHome,
                         onCheckedChange = { onUpdateSettings { s -> s.copy(showLabelsOnHome = it) } }
                     )
                     SettingSwitchRow(
                         title = "Notification dots & counts",
-                        subtitle = "Requires Notification Access",
+                        subtitle = "Sage-olive 10dp badge (requires Notification Access)",
                         checked = settings.showNotificationDots,
                         onCheckedChange = { onUpdateSettings { s -> s.copy(showNotificationDots = it) } }
                     )
+                    SettingSwitchRow(
+                        title = "Home Search pill",
+                        subtitle = "Frosted Search bar below the dock",
+                        checked = settings.showHomeSearchPill,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(showHomeSearchPill = it) } }
+                    )
+                    SettingSwitchRow(
+                        title = "Top mono status line",
+                        subtitle = "Carrier, connectivity icons & pill battery",
+                        checked = settings.showTopStatusLine,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(showTopStatusLine = it) } }
+                    )
                     Text("ICON SIZE · ${settings.iconSizeDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
-                    Slider(
+                    NothingThinSlider(
                         value = settings.iconSizeDp.toFloat(),
                         onValueChange = { v -> onUpdateSettings { it.copy(iconSizeDp = v.toInt()) } },
-                        valueRange = 42f..64f,
-                        colors = SliderDefaults.colors(thumbColor = palette.onSurface, activeTrackColor = palette.onSurface)
+                        valueRange = 42f..64f
                     )
+                    Text("TEXT STATUS LINES", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                    SettingSwitchRow("Date & time", "FRI [25] [JUL] 10:27", settings.textStatusShowDate) { v -> onUpdateSettings { it.copy(textStatusShowDate = v) } }
+                    SettingSwitchRow("Weather", "23°[C] ✸ [SUNNY]", settings.textStatusShowWeather) { v -> onUpdateSettings { it.copy(textStatusShowWeather = v) } }
+                    SettingSwitchRow("Event / title", "WEEKLY SYNC [→]", settings.textStatusShowEvent) { v -> onUpdateSettings { it.copy(textStatusShowEvent = v) } }
+                    SettingSwitchRow("Countdown", "STARTING [3MIN]", settings.textStatusShowCountdown) { v -> onUpdateSettings { it.copy(textStatusShowCountdown = v) } }
                 }
             }
 
@@ -269,25 +330,62 @@ fun SettingsScreen(
                         }
                     }
                     Text("SWIPE DOWN ACTION", style = MaterialTheme.typography.labelMedium, color = palette.muted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        MonoPillChip(
-                            label = "Control Panel",
-                            selected = settings.swipeDownAction == SwipeDownAction.CONTROL_PANEL,
-                            onClick = { onUpdateSettings { it.copy(swipeDownAction = SwipeDownAction.CONTROL_PANEL) } },
-                            modifier = Modifier.weight(1f)
-                        )
-                        MonoPillChip(
-                            label = "Shade",
-                            selected = settings.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE,
-                            onClick = { onUpdateSettings { it.copy(swipeDownAction = SwipeDownAction.NOTIFICATION_SHADE) } },
-                            modifier = Modifier.weight(1f)
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(
+                            SwipeDownAction.CONTROL_PANEL to "Launch Panel",
+                            SwipeDownAction.NOTIFICATION_SHADE to "System notif.",
+                            SwipeDownAction.NOTHING to "Nothing"
+                        ).forEach { (action, label) ->
+                            MonoPillChip(
+                                label = label,
+                                selected = settings.swipeDownAction == action,
+                                onClick = {
+                                    val gAct = when (action) {
+                                        SwipeDownAction.CONTROL_PANEL -> GestureAction.CONTROL_PANEL
+                                        SwipeDownAction.NOTIFICATION_SHADE -> GestureAction.NOTIFICATION_SHADE
+                                        SwipeDownAction.NOTHING -> GestureAction.NOTHING
+                                    }
+                                    onUpdateSettings { s ->
+                                        val next = deserializeGestureMap(s.gestureMapJson).toMutableMap()
+                                        next[GestureType.SWIPE_DOWN] = GestureBinding(gAct)
+                                        s.copy(
+                                            swipeDownAction = action,
+                                            gestureMapJson = serializeGestureMap(next)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
+                    Text(
+                        text = "Launch Panel works without Accessibility permission. Only \"System notif.\" calls the system shade.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted
+                    )
+                    SettingSwitchRow(
+                        title = "Two-finger swipe down → Control Panel",
+                        subtitle = "Alternative gesture from anywhere on Home",
+                        checked = settings.twoFingerSwipeDownPanel,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(twoFingerSwipeDownPanel = it) } }
+                    )
+                    SettingSwitchRow(
+                        title = "Double-tap → Control Panel",
+                        subtitle = "Opens Launch's panel instead of locking screen",
+                        checked = settings.doubleTapControlPanel,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(doubleTapControlPanel = it) } }
+                    )
                     SettingSwitchRow(
                         title = "Double-tap to lock",
                         subtitle = "Uses Launch Accessibility service",
                         checked = settings.doubleTapToLock,
                         onCheckedChange = { onUpdateSettings { s -> s.copy(doubleTapToLock = it) } }
+                    )
+                    SettingSwitchRow(
+                        title = "Debug gesture toasts",
+                        subtitle = "Shows \"Gesture consumed\" & \"Control Panel opened\"",
+                        checked = settings.debugGestureToasts,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(debugGestureToasts = it) } }
                     )
                     SettingSwitchRow(
                         title = "Haptic ticks",
@@ -298,9 +396,34 @@ fun SettingsScreen(
                 }
             }
 
+            SectionHeader("DYNAMIC ISLAND", accentDot = true)
+            FlatCard(
+                cornerRadius = 26.dp,
+                onClick = { onOpenOverlay(ActiveOverlay.DYNAMIC_ISLAND) },
+                modifier = Modifier.fillMaxWidth().testTag("open_dynamic_island_settings")
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Camera Pill & Live Activities", style = MaterialTheme.typography.titleMedium, color = palette.onSurface)
+                        Text("Music, timer, calls, charging, nav, recording & notifications around the punch-hole.", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                    }
+                    Text("OPEN", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                }
+            }
+
             SectionHeader("CONTROL PANEL")
             FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingSwitchRow(
+                        title = "Split Notifications & Control Panel",
+                        subtitle = "Swipe down left for Notifications, right for Control Panel",
+                        checked = settings.panelSplitMode,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(panelSplitMode = it) } }
+                    )
                     SettingSwitchRow(
                         title = "Red active tiles",
                         subtitle = "Highlight active Quick Settings tiles with accent color",
@@ -326,6 +449,11 @@ fun SettingsScreen(
                         onValueChange = { v -> onUpdateSettings { it.copy(panelTileSpacingDp = v.toInt()) } },
                         valueRange = 4f..18f,
                         colors = SliderDefaults.colors(thumbColor = palette.onSurface, activeTrackColor = palette.onSurface)
+                    )
+                    Text(
+                        "Tip: Swiping from the very top status bar always opens HyperOS Control Center. Swipe down anywhere below the status bar (or tap the top pill handle) to open Launch's Control Panel.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.muted
                     )
                 }
             }
@@ -390,9 +518,34 @@ fun SettingsScreen(
             FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        MonoPillChip("Away Time", selected = false, onClick = { onOpenOverlay(ActiveOverlay.AWAY_TIME) }, modifier = Modifier.weight(1f))
+                        MonoPillChip("Capture", selected = false, onClick = { onOpenOverlay(ActiveOverlay.CAPTURE) }, modifier = Modifier.weight(1f))
+                        MonoPillChip("Collector", selected = false, onClick = { onOpenOverlay(ActiveOverlay.COLLECTOR) }, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         MonoPillChip("Wallpapers", selected = false, onClick = { onOpenOverlay(ActiveOverlay.WALLPAPER) }, modifier = Modifier.weight(1f))
                         MonoPillChip("AOD Clock", selected = false, onClick = { onOpenOverlay(ActiveOverlay.AOD) }, modifier = Modifier.weight(1f))
                         MonoPillChip("Permissions", selected = false, onClick = { onOpenOverlay(ActiveOverlay.PERMISSIONS) }, modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.elevated)
+                            .clickable { SystemControlHelper.openSystemPanel(context, "system_navigation") }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("SYSTEM NAVIGATION (GESTURES)", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                            Text(
+                                "Open Android / HyperOS settings to switch from 3-button bar to Gestures.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.muted
+                            )
+                        }
+                        Text("OPEN", style = MaterialTheme.typography.labelMedium, color = palette.accent)
                     }
                     Row(
                         modifier = Modifier
@@ -474,16 +627,9 @@ private fun SettingSwitchRow(
             Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.onSurface)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = palette.muted)
         }
-        Switch(
+        NothingToggleSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.onInverseSurface,
-                checkedTrackColor = palette.inverseSurface,
-                uncheckedThumbColor = palette.muted,
-                uncheckedTrackColor = palette.elevated,
-                uncheckedBorderColor = palette.outline
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }
@@ -499,6 +645,8 @@ fun PermissionsOnboardingScreen(
 
     val contactsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onRefresh() }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onRefresh() }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onRefresh() }
+    val btLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onRefresh() }
 
     Box(
         modifier = Modifier
@@ -517,7 +665,13 @@ fun PermissionsOnboardingScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Security, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("PERMISSIONS", style = MaterialTheme.typography.headlineMedium, fontFamily = SpaceMonoFontFamily, color = palette.onSurface)
+                    Text(
+                        text = "Permissions",
+                        fontFamily = GeistFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 28.sp,
+                        color = palette.onSurface
+                    )
                 }
                 IconButton(onClick = onDone) {
                     Icon(Icons.Outlined.Close, contentDescription = "Close", tint = palette.onSurface)
@@ -541,6 +695,19 @@ fun PermissionsOnboardingScreen(
                             when (item.kind) {
                                 PermissionKind.CONTACTS -> contactsLauncher.launch(Manifest.permission.READ_CONTACTS)
                                 PermissionKind.LOCATION -> locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                PermissionKind.MICROPHONE -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                PermissionKind.BLUETOOTH -> {
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                        btLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.BLUETOOTH_CONNECT,
+                                                Manifest.permission.BLUETOOTH_SCAN
+                                            )
+                                        )
+                                    } else {
+                                        onRefresh()
+                                    }
+                                }
                                 else -> PermissionHelper.openPermissionSettings(context, item.kind)
                             }
                         },

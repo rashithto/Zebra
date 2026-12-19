@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -13,11 +14,13 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -38,17 +41,29 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ActiveOverlay
+import com.example.data.SurfaceStyle
+import com.example.data.ThemeMode
 import com.example.data.WidgetStyleConfig
+import com.example.data.DynamicIslandSettings
+import com.example.services.AwayTimeTracker
 import com.example.services.BiometricHelper
 import com.example.services.DeviceTelemetryHelper
+import com.example.services.DynamicIslandManager
+import com.example.services.PrivacyIndicatorHelper
 import com.example.ui.LauncherViewModel
 import com.example.ui.screens.AlwaysOnClockScreen
 import com.example.ui.screens.AppContextMenuDialog
 import com.example.ui.screens.AppDrawerSheet
+import com.example.ui.screens.AwayTimeScreen
+import com.example.ui.screens.CaptureScreen
+import com.example.ui.screens.CollectorScreen
 import com.example.ui.screens.ControlPanelOverlay
 import com.example.ui.screens.CustomizationScreen
+import com.example.ui.screens.DynamicIslandSettingsScreen
 import com.example.ui.screens.HiddenAppsManageScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.HomeScreenActions
+import com.example.ui.screens.HomeScreenState
 import com.example.ui.screens.PermissionsOnboardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WallpaperStudioScreen
@@ -66,21 +81,44 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        )
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         appWidgetManager = AppWidgetManager.getInstance(this)
         appWidgetHost = AppWidgetHost(this, APPWIDGET_HOST_ID)
         DeviceTelemetryHelper.ensureStepCounterListening(this)
+        AwayTimeTracker.ensureRegistered(this)
+        PrivacyIndicatorHelper.ensureRegistered(this)
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
-            LaunchedEffect(settings.hideStatusBar, settings.hideNavBar) {
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDark = when (settings.surfaceStyle) {
+                SurfaceStyle.PURE_BLACK, SurfaceStyle.DARK_GRAY -> true
+                SurfaceStyle.WHITE -> false
+                SurfaceStyle.AUTO -> when (settings.themeMode) {
+                    ThemeMode.DARK -> true
+                    ThemeMode.LIGHT -> false
+                    ThemeMode.SYSTEM -> systemDark
+                }
+            }
+            LaunchedEffect(settings.hideStatusBar, settings.hideNavBar, resolvedDark) {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.isAppearanceLightStatusBars = !resolvedDark
+                controller.isAppearanceLightNavigationBars = !resolvedDark
                 if (settings.hideStatusBar) controller.hide(WindowInsetsCompat.Type.statusBars())
                 else controller.show(WindowInsetsCompat.Type.statusBars())
                 if (settings.hideNavBar) controller.hide(WindowInsetsCompat.Type.navigationBars())
                 else controller.show(WindowInsetsCompat.Type.navigationBars())
+            }
+            val parsedIsland = remember(settings.dynamicIslandJson) { DynamicIslandSettings.fromJson(settings.dynamicIslandJson) }
+            LaunchedEffect(parsedIsland, settings.accentColorHex) {
+                DynamicIslandManager.updateAccentColor(settings.accentColorHex.toInt())
+                DynamicIslandManager.applySettings(this@MainActivity, parsedIsland)
             }
             LaunchTheme(
                 themeMode = settings.themeMode,
@@ -91,7 +129,15 @@ class MainActivity : FragmentActivity() {
                 fontScale = settings.fontScale.multiplier,
                 clockFont = settings.clockFont,
                 labelFont = settings.labelFont,
-                widgetFont = settings.widgetFont
+                widgetFont = settings.widgetFont,
+                iconScale = settings.iconScale,
+                iconPaddingDp = settings.iconPaddingDp,
+                iconBorderEnabled = settings.iconBorderEnabled,
+                iconContrast = settings.iconContrast,
+                iconTintEnabled = settings.iconTintEnabled,
+                iconTintColorHex = settings.iconTintColorHex,
+                iconTintStrength = settings.iconTintStrength,
+                iconStyleMode = settings.iconStyleMode
             ) {
                 LaunchRoot(
                     activity = this,
@@ -110,8 +156,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        PrivacyIndicatorHelper.refresh(this)
         viewModel.refreshPermissions()
-        viewModel.reloadApps()
+        viewModel.refreshBatteryOnly()
     }
 
     override fun onStop() {
@@ -196,6 +243,12 @@ private fun LaunchRoot(
     val editingWidgetId by viewModel.editingWidgetId.collectAsStateWithLifecycle()
     val stopwatchLaps by viewModel.stopwatchLaps.collectAsStateWithLifecycle()
     val stepsCount by viewModel.stepsCount.collectAsStateWithLifecycle()
+    val awayState by viewModel.awayState.collectAsStateWithLifecycle()
+    val privacyState by viewModel.privacyState.collectAsStateWithLifecycle()
+    val stickers by viewModel.stickers.collectAsStateWithLifecycle()
+    val placedStickers by viewModel.placedStickers.collectAsStateWithLifecycle()
+    val captures by viewModel.captures.collectAsStateWithLifecycle()
+    val availableIconPacks by viewModel.availableIconPacks.collectAsStateWithLifecycle()
 
     val widgetPickLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -218,6 +271,10 @@ private fun LaunchRoot(
         }
     }
 
+    LaunchedEffect(stopwatchRunning, stopwatchElapsedMs) {
+        DynamicIslandManager.updateStopwatch(stopwatchRunning, stopwatchElapsedMs)
+    }
+
     fun requestHiddenUnlock() {
         if (settings.hiddenAppsLocked && !hiddenVaultUnlocked) {
             BiometricHelper.authenticate(
@@ -238,7 +295,7 @@ private fun LaunchRoot(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        HomeScreen(
+        val homeState = HomeScreenState(
             settings = settings,
             appsByKey = appsByKey,
             homeItems = homeItems,
@@ -261,51 +318,84 @@ private fun LaunchRoot(
             stepsCount = stepsCount,
             media = activeMedia,
             appWidgetHost = appWidgetHost,
-            onPageChanged = viewModel::setCurrentPage,
-            onSwipeUp = { viewModel.setOverlay(ActiveOverlay.DRAWER) },
-            onSwipeDown = { viewModel.setOverlay(ActiveOverlay.CONTROL_PANEL) },
-            onToggleTorch = viewModel::toggleTorch,
-            onEnterEditMode = { viewModel.setEditMode(true) },
-            onExitEditMode = { viewModel.setEditMode(false) },
-            onLaunchApp = viewModel::launchApp,
-            onOpenAppMenu = viewModel::openAppMenu,
-            onOpenFolder = viewModel::openFolder,
-            onCloseFolder = viewModel::closeFolder,
-            onRenameFolder = viewModel::renameFolder,
-            onRemoveAppFromFolder = viewModel::removeAppFromFolder,
-            onRemoveHomeItem = viewModel::removeHomeItem,
-            onDropMovingAt = viewModel::dropMovingItemAt,
-            onAddPage = viewModel::addPage,
-            onRemovePage = viewModel::removeLastPage,
-            onUpdateGrid = { c, r -> viewModel.updateSettings { it.copy(gridColumns = c, gridRows = r) } },
-            onOpenOverlay = viewModel::setOverlay,
-            onEditWidget = { id -> viewModel.openWidgetEditor(id) },
-            onResizeWidget = viewModel::resizeWidget,
-            onRemoveWidget = viewModel::removeWidget,
-            onRefreshWeather = viewModel::refreshWeather,
-            onAddTodo = viewModel::addTodo,
-            onToggleTodo = viewModel::setTodoDone,
-            onDeleteTodo = viewModel::deleteTodo,
-            onMoveTodo = viewModel::moveTodo,
-            onSaveNote = viewModel::saveNote,
-            onSavePinnedNote = viewModel::savePinnedNote,
-            onToggleStopwatch = viewModel::toggleStopwatch,
-            onResetStopwatch = viewModel::resetStopwatch,
-            onLapStopwatch = viewModel::lapStopwatch,
-            onShowMessage = viewModel::showMessage
+            awayState = awayState,
+            captures = captures,
+            placedStickers = placedStickers,
+            privacyState = privacyState,
+            torchOn = torchOn
         )
+        val homeActions = remember(viewModel) {
+            HomeScreenActions(
+                onPageChanged = viewModel::setCurrentPage,
+                onSwipeUp = { viewModel.setOverlay(ActiveOverlay.DRAWER) },
+                onSwipeDown = { viewModel.setOverlay(ActiveOverlay.CONTROL_PANEL) },
+                onToggleTorch = viewModel::toggleTorch,
+                onEnterEditMode = { viewModel.setEditMode(true) },
+                onExitEditMode = { viewModel.setEditMode(false) },
+                onLaunchApp = viewModel::launchApp,
+                onOpenAppMenu = viewModel::openAppMenu,
+                onOpenFolder = viewModel::openFolder,
+                onCloseFolder = viewModel::closeFolder,
+                onRenameFolder = viewModel::renameFolder,
+                onRemoveAppFromFolder = viewModel::removeAppFromFolder,
+                onRemoveHomeItem = viewModel::removeHomeItem,
+                onDropMovingAt = viewModel::dropMovingItemAt,
+                onAddPage = viewModel::addPage,
+                onRemovePage = viewModel::removeLastPage,
+                onUpdateGrid = { c, r -> viewModel.updateSettings { it.copy(gridColumns = c, gridRows = r) } },
+                onOpenOverlay = viewModel::setOverlay,
+                onEditWidget = { id -> viewModel.openWidgetEditor(id) },
+                onResizeWidget = viewModel::resizeWidget,
+                onRemoveWidget = viewModel::removeWidget,
+                onRefreshWeather = viewModel::refreshWeather,
+                onAddTodo = viewModel::addTodo,
+                onToggleTodo = viewModel::setTodoDone,
+                onDeleteTodo = viewModel::deleteTodo,
+                onMoveTodo = viewModel::moveTodo,
+                onSaveNote = viewModel::saveNote,
+                onSavePinnedNote = viewModel::savePinnedNote,
+                onToggleStopwatch = viewModel::toggleStopwatch,
+                onResetStopwatch = viewModel::resetStopwatch,
+                onLapStopwatch = viewModel::lapStopwatch,
+                onShowMessage = viewModel::showMessage,
+                onUpdatePlacedSticker = viewModel::updatePlacedSticker,
+                onRemovePlacedSticker = viewModel::removePlacedSticker,
+                onBatchMoveItems = viewModel::batchMoveItems,
+                onBatchRemoveItems = viewModel::batchRemoveItems,
+                onDismissControlPanelHint = { viewModel.updateSettings { it.copy(controlPanelHintDismissed = true) } },
+                onAddBuiltInWidget = { type, c, r -> viewModel.addBuiltInWidget(type, c, r, closeSheet = false) },
+                onDuplicateWidget = viewModel::duplicateWidget,
+                onPickSystemWidget = {
+                    runCatching { widgetPickLauncher.launch(onAllocateAndPickWidget()) }
+                        .onFailure { viewModel.showMessage("Widget picker unavailable") }
+                },
+                onAddControlTile = viewModel::addControlTileToPanel,
+                onUpdateSettings = viewModel::updateSettings,
+                onApplyWallpaperColors = { viewModel.applyWallpaperColorsIfEnabled(forceEnable = true) }
+            )
+        }
+        HomeScreen(state = homeState, actions = homeActions)
 
-        // App Drawer (spring slide up)
+        val speedFactor = settings.animationSpeed.coerceIn(0.5f, 2.0f)
+        val overlayStiffness = (Spring.StiffnessMediumLow * speedFactor).coerceIn(220f, 1200f)
+        val overlayDamping = if (settings.reduceMotion) {
+            Spring.DampingRatioNoBouncy
+        } else {
+            (1.0f - settings.animationBounciness.coerceIn(0f, 1f) * 0.36f).coerceIn(0.64f, 1.0f)
+        }
+        val overlayFadeDuration = (200f / speedFactor).toInt().coerceIn(90, 360)
+
+        // App Drawer (full-height fluid spring slide up)
         AnimatedVisibility(
             visible = activeOverlay == ActiveOverlay.DRAWER,
-            enter = slideInVertically(
-                initialOffsetY = { it / 2 },
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-            ) + fadeIn(spring(stiffness = Spring.StiffnessMedium)),
-            exit = slideOutVertically(
-                targetOffsetY = { it / 2 },
-                animationSpec = spring(stiffness = Spring.StiffnessMedium)
-            ) + fadeOut()
+            enter = if (settings.reduceMotion) fadeIn(tween(120)) else slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = spring(dampingRatio = overlayDamping, stiffness = overlayStiffness)
+            ) + fadeIn(tween(overlayFadeDuration)),
+            exit = if (settings.reduceMotion) fadeOut(tween(100)) else slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = overlayStiffness * 1.25f)
+            ) + fadeOut(tween((overlayFadeDuration * 0.85f).toInt()))
         ) {
             AppDrawerSheet(
                 allApps = allApps,
@@ -330,17 +420,17 @@ private fun LaunchRoot(
             )
         }
 
-        // Control Panel (spring slide down)
+        // Control Panel & Split Notifications Panel (full-height fluid spring slide down)
         AnimatedVisibility(
-            visible = activeOverlay == ActiveOverlay.CONTROL_PANEL,
-            enter = slideInVertically(
-                initialOffsetY = { -it / 2 },
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-            ) + fadeIn(),
-            exit = slideOutVertically(
-                targetOffsetY = { -it / 2 },
-                animationSpec = spring(stiffness = Spring.StiffnessMedium)
-            ) + fadeOut()
+            visible = activeOverlay == ActiveOverlay.CONTROL_PANEL || activeOverlay == ActiveOverlay.NOTIFICATIONS_PANEL,
+            enter = if (settings.reduceMotion) fadeIn(tween(120)) else slideInVertically(
+                initialOffsetY = { -it },
+                animationSpec = spring(dampingRatio = overlayDamping, stiffness = overlayStiffness)
+            ) + fadeIn(tween(overlayFadeDuration)),
+            exit = if (settings.reduceMotion) fadeOut(tween(100)) else slideOutVertically(
+                targetOffsetY = { -it },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = overlayStiffness * 1.25f)
+            ) + fadeOut(tween((overlayFadeDuration * 0.85f).toInt()))
         ) {
             ControlPanelOverlay(
                 tiles = controlTiles,
@@ -349,6 +439,9 @@ private fun LaunchRoot(
                 notifications = notificationsList,
                 batteryInfo = batteryInfo,
                 settings = settings,
+                initialTab = if (activeOverlay == ActiveOverlay.NOTIFICATIONS_PANEL) "NOTIFICATIONS" else "CONTROLS",
+                privacyState = privacyState,
+                onShowMessage = viewModel::showMessage,
                 onToggleTorch = viewModel::toggleTorch,
                 onToggleTheme = {
                     val next = if (settings.themeMode == com.example.data.ThemeMode.LIGHT) {
@@ -386,6 +479,9 @@ private fun LaunchRoot(
                 allApps = allApps,
                 customThemePresets = customThemePresets,
                 layoutProfiles = layoutProfiles,
+                availableIconPacks = availableIconPacks,
+                onSelectIconPack = viewModel::setIconPack,
+                onApplyWallpaperColors = { viewModel.applyWallpaperColorsIfEnabled(forceEnable = true) },
                 onUpdateSettings = viewModel::updateSettings,
                 onApplyThemePreset = viewModel::applyThemePreset,
                 onSaveThemePreset = viewModel::saveThemePreset,
@@ -446,6 +542,51 @@ private fun LaunchRoot(
                 batteryInfo = batteryInfo,
                 hasUnreadNotifications = notificationCounts.values.sum() > 0,
                 onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) }
+            )
+        }
+
+        AnimatedVisibility(visible = activeOverlay == ActiveOverlay.AWAY_TIME, enter = fadeIn(), exit = fadeOut()) {
+            AwayTimeScreen(
+                awayState = awayState,
+                onClearHistory = viewModel::clearAwayHistory,
+                onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+            )
+        }
+
+        AnimatedVisibility(visible = activeOverlay == ActiveOverlay.CAPTURE, enter = fadeIn(), exit = fadeOut()) {
+            CaptureScreen(
+                captures = captures,
+                onAddNote = viewModel::addCaptureNote,
+                onAddPhoto = viewModel::addCapturePhoto,
+                onDeleteCapture = viewModel::deleteCapture,
+                onShowMessage = viewModel::showMessage,
+                onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+            )
+        }
+
+        AnimatedVisibility(visible = activeOverlay == ActiveOverlay.COLLECTOR, enter = fadeIn(), exit = fadeOut()) {
+            CollectorScreen(
+                stickers = stickers,
+                onCreateSticker = viewModel::createSticker,
+                onPlaceSticker = viewModel::placeSticker,
+                onDeleteSticker = viewModel::deleteSticker,
+                onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+            )
+        }
+
+        AnimatedVisibility(visible = activeOverlay == ActiveOverlay.DYNAMIC_ISLAND, enter = fadeIn(), exit = fadeOut()) {
+            val currentIsland = remember(settings.dynamicIslandJson) { DynamicIslandSettings.fromJson(settings.dynamicIslandJson) }
+            DynamicIslandSettingsScreen(
+                islandSettings = currentIsland,
+                allApps = allApps,
+                onUpdateIsland = { transform ->
+                    viewModel.updateSettings { s ->
+                        val next = transform(DynamicIslandSettings.fromJson(s.dynamicIslandJson))
+                        s.copy(dynamicIslandJson = next.toJson())
+                    }
+                },
+                onShowMessage = viewModel::showMessage,
+                onClose = { viewModel.setOverlay(ActiveOverlay.SETTINGS) }
             )
         }
 

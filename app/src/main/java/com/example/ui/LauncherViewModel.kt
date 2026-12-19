@@ -15,6 +15,9 @@ import com.example.data.ControlTileEntity
 import com.example.data.DrawerLayout
 import com.example.data.DrawerSort
 import com.example.data.FolderEntity
+import com.example.data.GestureAction
+import com.example.data.GestureBinding
+import com.example.data.GestureType
 import com.example.data.HomeItemEntity
 import com.example.data.LaunchDatabase
 import com.example.data.LaunchRepository
@@ -28,11 +31,29 @@ import com.example.data.TodoEntity
 import com.example.data.WeatherClient
 import com.example.data.WeatherState
 import com.example.data.WidgetEntity
+import com.example.data.deserializeGestureMap
+import com.example.data.serializeGestureMap
+import android.net.Uri
+import com.example.data.CaptureItem
+import com.example.data.CaptureKind
+import com.example.data.CaptureStorage
+import com.example.data.CollectorSticker
+import com.example.data.CollectorStorage
+import com.example.data.PlacedSticker
+import com.example.data.StickerCropShape
 import com.example.services.AppLoader
+import com.example.services.AwayTimeState
+import com.example.services.AwayTimeTracker
+import com.example.services.IconPackHelper
+import com.example.services.IconPackInfo
 import com.example.services.LaunchNotificationListenerService
 import com.example.services.MathEvaluator
 import com.example.services.PermissionHelper
+import com.example.services.PrivacyIndicatorHelper
+import com.example.services.PrivacyState
 import com.example.services.SystemControlHelper
+import com.example.services.WallpaperColorExtractor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,16 +63,32 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val repository = LaunchRepository(LaunchDatabase.getInstance(context))
     private val settingsStore = SettingsStore(context)
+    private val collectorStorage = CollectorStorage(context)
+    private val captureStorage = CaptureStorage(context)
     val appLoader = AppLoader(context)
     private val weatherClient = WeatherClient()
 
     val settings: StateFlow<LauncherSettings> = settingsStore.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, LauncherSettings())
+
+    val awayState: StateFlow<AwayTimeState> = AwayTimeTracker.state
+    val privacyState: StateFlow<PrivacyState> = PrivacyIndicatorHelper.state
+
+    val stickers: StateFlow<List<CollectorSticker>> = collectorStorage.stickersFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val placedStickers: StateFlow<List<PlacedSticker>> = collectorStorage.placedFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val captures: StateFlow<List<CaptureItem>> = captureStorage.capturesFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _availableIconPacks = MutableStateFlow<List<IconPackInfo>>(emptyList())
+    val availableIconPacks: StateFlow<List<IconPackInfo>> = _availableIconPacks.asStateFlow()
 
     val homeItems: StateFlow<List<HomeItemEntity>> = repository.homeItems
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -196,11 +233,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         appLoader.registerPackageCallback(packageCallback)
         viewModelScope.launch {
             repository.ensureDefaultsSeeded()
-            val apps = appLoader.loadInstalledApps(includeUsage = true)
+            _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
+            val apps = applyIconPackIfSelected(appLoader.loadInstalledApps(includeUsage = true), settings.value.selectedIconPackPackage)
             _allApps.value = apps
             repository.seedInitialAppsIfEmpty(apps)
             refreshPermissions()
             refreshWeather()
+            applyWallpaperColorsIfEnabled()
         }
     }
 
@@ -212,8 +251,129 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun reloadApps() {
         viewModelScope.launch {
-            _allApps.value = appLoader.loadInstalledApps(includeUsage = true)
+            _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
+            val raw = appLoader.loadInstalledApps(includeUsage = true)
+            _allApps.value = applyIconPackIfSelected(raw, settings.value.selectedIconPackPackage)
             _batteryInfo.value = SystemControlHelper.getBatteryInfo(context)
+        }
+    }
+
+    fun refreshBatteryOnly() {
+        _batteryInfo.value = SystemControlHelper.getBatteryInfo(context)
+    }
+
+    private suspend fun applyIconPackIfSelected(apps: List<AppInfo>, packPkg: String?): List<AppInfo> {
+        if (packPkg.isNullOrBlank()) return apps
+        return withContext(Dispatchers.IO) {
+            val iconMap = IconPackHelper.loadIconMap(context, packPkg)
+            if (iconMap.isEmpty()) return@withContext apps
+            apps.map { app ->
+                val bmp = IconPackHelper.loadPackIconBitmap(context, packPkg, iconMap, app.packageName, app.activityName)
+                if (bmp != null) app.copy(icon = bmp) else app
+            }
+        }
+    }
+
+    fun setIconPack(packPkg: String?) {
+        updateSettings { it.copy(selectedIconPackPackage = packPkg) }
+        viewModelScope.launch {
+            val raw = appLoader.loadInstalledApps(includeUsage = true)
+            _allApps.value = applyIconPackIfSelected(raw, packPkg)
+            showMessage(if (packPkg == null) "Default icons restored" else "Icon pack applied")
+        }
+    }
+
+    fun applyWallpaperColorsIfEnabled(forceEnable: Boolean = false) {
+        val enabled = forceEnable || settings.value.wallpaperColorsEnabled
+        if (!enabled) return
+        val result = WallpaperColorExtractor.extract(context)
+        if (result != null) {
+            updateSettings {
+                it.copy(
+                    wallpaperColorsEnabled = true,
+                    accentColorHex = result.accentHex,
+                    iconTintColorHex = result.tintHex
+                )
+            }
+        }
+    }
+
+    fun createSticker(uri: Uri, label: String, shape: StickerCropShape, cutoutBg: Boolean, monochrome: Boolean) {
+        viewModelScope.launch {
+            val sticker = collectorStorage.createStickerFromUri(uri, label, shape, cutoutBg, monochrome)
+            showMessage(if (sticker != null) "Sticker saved to Collector" else "Could not create sticker")
+        }
+    }
+
+    fun placeSticker(sticker: CollectorSticker) {
+        viewModelScope.launch {
+            collectorStorage.placeStickerOnHome(sticker, _currentPage.value)
+            setOverlay(ActiveOverlay.NONE)
+            showMessage("Sticker placed on page ${_currentPage.value + 1}")
+        }
+    }
+
+    fun updatePlacedSticker(updated: PlacedSticker) {
+        viewModelScope.launch { collectorStorage.updatePlacedSticker(updated) }
+    }
+
+    fun removePlacedSticker(instanceId: String) {
+        viewModelScope.launch { collectorStorage.removePlacedSticker(instanceId) }
+    }
+
+    fun deleteSticker(stickerId: String) {
+        viewModelScope.launch { collectorStorage.deleteSticker(stickerId) }
+    }
+
+    fun addCaptureNote(text: String, kind: CaptureKind) {
+        viewModelScope.launch {
+            val added = captureStorage.addNote(text, kind)
+            if (added != null) showMessage("Captured (${added.tag})")
+        }
+    }
+
+    fun addCapturePhoto(uri: Uri, caption: String) {
+        viewModelScope.launch {
+            val added = captureStorage.addPhoto(uri, caption)
+            showMessage(if (added != null) "Photo captured" else "Could not save photo")
+        }
+    }
+
+    fun deleteCapture(id: String) {
+        viewModelScope.launch { captureStorage.deleteCapture(id) }
+    }
+
+    fun clearAwayHistory() {
+        viewModelScope.launch {
+            AwayTimeTracker.clearHistory(context)
+            showMessage("Away Time history cleared")
+        }
+    }
+
+    fun batchMoveItems(itemIds: Set<Long>, deltaPage: Int) {
+        if (itemIds.isEmpty()) return
+        val maxPage = (settings.value.pageCount - 1).coerceAtLeast(0)
+        viewModelScope.launch {
+            homeItems.value.filter { it.id in itemIds && !it.isDock }.forEach { item ->
+                val targetPage = (item.page + deltaPage).coerceIn(0, maxPage)
+                repository.moveHomeItem(item.id, targetPage, item.row, item.col, false, -1)
+            }
+            showMessage("Moved ${itemIds.size} item(s)")
+        }
+    }
+
+    fun batchRemoveItems(itemIds: Set<Long>, widgetIds: Set<Long>) {
+        if (itemIds.isEmpty() && widgetIds.isEmpty()) return
+        viewModelScope.launch {
+            homeItems.value.filter { it.id in itemIds }.forEach { item ->
+                if (item.itemType == "FOLDER" && item.folderId != null) {
+                    repository.deleteFolderAndItem(item.id, item.folderId)
+                } else {
+                    repository.removeHomeItem(item.id)
+                }
+            }
+            widgetIds.forEach { wid -> repository.deleteWidget(wid) }
+            showMessage("Removed ${itemIds.size + widgetIds.size} item(s)")
         }
     }
 
@@ -481,21 +641,49 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun addBuiltInWidget(type: BuiltInWidgetType) {
+    fun addBuiltInWidget(type: BuiltInWidgetType, colSpan: Int? = null, rowSpan: Int? = null, closeSheet: Boolean = true) {
         viewModelScope.launch {
-            repository.addWidget(
+            val s = settings.value
+            val newId = repository.addWidget(
                 WidgetEntity(
                     page = _currentPage.value,
                     row = 0,
                     col = 0,
-                    colSpan = type.defaultColSpan.coerceAtMost(settings.value.gridColumns),
-                    rowSpan = type.defaultRowSpan,
+                    colSpan = (colSpan ?: type.defaultColSpan).coerceIn(1, s.gridColumns.coerceAtLeast(4)),
+                    rowSpan = (rowSpan ?: type.defaultRowSpan).coerceIn(1, 4),
                     isBuiltIn = true,
                     builtInType = type.name
                 )
             )
-            setOverlay(ActiveOverlay.NONE)
+            val nextConfigs = widgetConfigs.value.toMutableMap()
+            nextConfigs[newId] = com.example.data.WidgetStyleConfig(
+                fontChoice = s.widgetFont,
+                bgStyle = s.widgetDefaultBgStyle,
+                bgOpacity = s.widgetTransparency,
+                cornerRadiusDp = s.cornerRadiusDp,
+                outlineThicknessDp = s.outlineThicknessDp,
+                weatherUseFahrenheit = s.weatherUseFahrenheit,
+                weatherAutoLocation = s.weatherAutoLocation
+            )
+            settingsStore.saveWidgetConfigs(nextConfigs)
+            if (closeSheet) setOverlay(ActiveOverlay.NONE)
             showMessage("${type.label} widget added")
+        }
+    }
+
+    fun addControlTileToPanel(type: com.example.data.ControlTileType) {
+        viewModelScope.launch {
+            val current = controlTiles.value
+            if (current.any { it.tileType == type.name }) {
+                showMessage("${type.label} already in Control Panel")
+                return@launch
+            }
+            val next = current + ControlTileEntity(
+                tileType = type.name,
+                orderIndex = current.size,
+                isWide = type.defaultWide
+            )
+            repository.saveControlTiles(next)
         }
     }
 
@@ -807,7 +995,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun setThemeMode(mode: ThemeMode) = updateSettings { it.copy(themeMode = mode) }
     fun setDrawerLayout(layout: DrawerLayout) = updateSettings { it.copy(drawerLayout = layout) }
     fun setDrawerSort(sort: DrawerSort) = updateSettings { it.copy(drawerSort = sort) }
-    fun setSwipeDownAction(action: SwipeDownAction) = updateSettings { it.copy(swipeDownAction = action) }
+    fun setSwipeDownAction(action: SwipeDownAction) = updateSettings { s ->
+        val next = deserializeGestureMap(s.gestureMapJson).toMutableMap()
+        next[GestureType.SWIPE_DOWN] = GestureBinding(
+            when (action) {
+                SwipeDownAction.CONTROL_PANEL -> GestureAction.CONTROL_PANEL
+                SwipeDownAction.NOTIFICATION_SHADE -> GestureAction.NOTIFICATION_SHADE
+                SwipeDownAction.NOTHING -> GestureAction.NOTHING
+            }
+        )
+        s.copy(swipeDownAction = action, gestureMapJson = serializeGestureMap(next))
+    }
 
     suspend fun buildBackupJson(): String =
         BackupManager.exportFullBackup(

@@ -58,10 +58,43 @@ class LaunchNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         refreshNotifications()
+        sbn?.let { pushToDynamicIsland(it) }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        sbn?.key?.let { DynamicIslandManager.removeByNotificationKey(it) }
         refreshNotifications()
+    }
+
+    private fun pushToDynamicIsland(sbn: StatusBarNotification) {
+        if (sbn.packageName == packageName) return
+        val n = sbn.notification
+        val extras = n.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = (extras.getCharSequence(Notification.EXTRA_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
+            ?.toString()?.trim().orEmpty()
+        if (title.isEmpty() && text.isEmpty()) return
+        val pkg = sbn.packageName.lowercase()
+        val isCall = n.category == Notification.CATEGORY_CALL
+        val isNav = n.category == Notification.CATEGORY_NAVIGATION || pkg.contains("maps")
+        val isTimer = n.category == Notification.CATEGORY_ALARM || n.category == Notification.CATEGORY_STOPWATCH || pkg.contains("clock")
+        val isRecording = title.contains("recording", ignoreCase = true) || text.contains("recording", ignoreCase = true)
+        val appLabel = runCatching {
+            val ai = packageManager.getApplicationInfo(sbn.packageName, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        }.getOrDefault(sbn.packageName)
+        DynamicIslandManager.updateNotificationActivity(
+            key = sbn.key,
+            packageName = sbn.packageName,
+            appLabel = appLabel,
+            title = title,
+            text = text,
+            isCall = isCall,
+            isNav = isNav,
+            isRecording = isRecording,
+            isTimer = isTimer
+        )
     }
 
     private fun refreshNotifications() {
@@ -117,7 +150,9 @@ class LaunchNotificationListenerService : NotificationListenerService() {
 
     private fun pushMediaState(controller: MediaController?) {
         if (controller == null) {
-            _activeMedia.value = MediaTrackState()
+            val empty = MediaTrackState()
+            _activeMedia.value = empty
+            DynamicIslandManager.updateMedia(empty)
             return
         }
         val meta = controller.metadata
@@ -125,14 +160,23 @@ class LaunchNotificationListenerService : NotificationListenerService() {
             ?: "Playing audio"
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
             ?: controller.packageName
+        val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        val pos = controller.playbackState?.position ?: 0L
         val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-        _activeMedia.value = MediaTrackState(
+        val next = MediaTrackState(
             title = title,
             artist = artist,
             isPlaying = isPlaying,
             packageName = controller.packageName,
-            hasActiveSession = true
+            hasActiveSession = true,
+            artBitmap = art,
+            durationMs = duration,
+            positionMs = pos
         )
+        _activeMedia.value = next
+        DynamicIslandManager.updateMedia(next)
     }
 
     private fun cleanupMedia() {

@@ -95,6 +95,9 @@ import com.example.ui.components.DotMatrixText
 import com.example.ui.components.FlatCard
 import com.example.ui.components.LaunchAppIcon
 import com.example.ui.components.MonoPillChip
+import com.example.ui.theme.DotoFontFamily
+import com.example.ui.theme.GeistFontFamily
+import com.example.ui.theme.GeistMonoFontFamily
 import com.example.ui.theme.LaunchTokens
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.SpaceMonoFontFamily
@@ -174,10 +177,10 @@ fun AppDrawerSheet(
 
     val drawerBg = when (settings.drawerBackgroundStyle) {
         DrawerBackgroundStyle.SOLID -> palette.background
-        DrawerBackgroundStyle.BLUR -> palette.background.copy(alpha = 0.88f)
-        DrawerBackgroundStyle.TRANSPARENT -> palette.background.copy(alpha = 0.58f)
+        DrawerBackgroundStyle.BLUR -> palette.frostedSheet.copy(alpha = 0.90f)
+        DrawerBackgroundStyle.TRANSPARENT -> palette.frostedSheet.copy(alpha = 0.66f)
     }
-    val badgeColor = settings.notificationBadgeColorHex?.let { androidx.compose.ui.graphics.Color(it) } ?: palette.accent
+    val badgeColor = settings.notificationBadgeColorHex?.let { androidx.compose.ui.graphics.Color(it) } ?: palette.badgeDefault
     val searchAtBottom = settings.searchBarPosition == SearchBarPosition.BOTTOM
     val railOnLeft = settings.drawerRailSide == DrawerRailSide.LEFT
 
@@ -190,7 +193,11 @@ fun AppDrawerSheet(
             .imePadding()
     ) {
         if (settings.drawerBackgroundStyle == DrawerBackgroundStyle.SOLID) {
-            DotGridBackground(modifier = Modifier.fillMaxSize())
+            DotGridBackground(
+                modifier = Modifier.fillMaxSize(),
+                dotColor = palette.dotSubtle.copy(alpha = settings.dotGridOpacity.coerceIn(0f, 1f)),
+                spacing = settings.dotGridSpacingDp.coerceIn(10, 40).dp
+            )
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -520,8 +527,9 @@ fun AppDrawerSheet(
                                 LaunchAppIcon(
                                     bitmap = app.icon,
                                     label = app.label,
-                                    size = settings.iconSizeDp.coerceIn(40, 60).dp,
+                                    size = settings.iconSizeDp.coerceIn(44, 62).dp,
                                     monochrome = settings.monochromeIcons,
+                                    monochromeGlyph = app.monochromeGlyph,
                                     overrideCode = iconOverrides[app.key],
                                     notificationCount = notificationCounts[app.packageName] ?: 0,
                                     showNotificationBadge = settings.showNotificationDots,
@@ -574,8 +582,9 @@ fun AppDrawerSheet(
                                 LaunchAppIcon(
                                     bitmap = app.icon,
                                     label = app.label,
-                                    size = 42.dp,
+                                    size = 44.dp,
                                     monochrome = settings.monochromeIcons,
+                                    monochromeGlyph = app.monochromeGlyph,
                                     overrideCode = iconOverrides[app.key],
                                     notificationCount = notificationCounts[app.packageName] ?: 0,
                                     showNotificationBadge = settings.showNotificationDots,
@@ -665,9 +674,9 @@ fun AppDrawerSheet(
                             val available = letter in letterIndexMap
                             Text(
                                 text = letter,
-                                fontFamily = SpaceMonoFontFamily,
-                                fontSize = if (isActive) 11.sp else 9.sp,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                fontFamily = DotoFontFamily,
+                                fontSize = if (isActive) 12.sp else 9.sp,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                                 color = when {
                                     isActive -> palette.accent
                                     available -> palette.onSurface

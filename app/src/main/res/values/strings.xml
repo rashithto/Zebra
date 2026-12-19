@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">Launch</string>
     <string name="accessibility_service_label">Launch gestures</string>
-    <string name="accessibility_service_description">Allows Launch to lock the screen on double-tap and open the notification shade on swipe down. Launch does not read screen content or collect personal data.</string>
+    <string name="accessibility_service_description">Allows Launch to optionally lock the screen on double-tap. Launch Control Panel does NOT use this service and never reads screen content.</string>
+    <string name="dynamic_island_channel_name">Dynamic Island</string>
+    <string name="dynamic_island_notification_title">Dynamic Island active</string>
     <string name="notification_listener_label">Launch notifications &amp; media</string>
 </resources>

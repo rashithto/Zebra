@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Minimal privacy-safe AccessibilityService strictly for Lock Screen & Notification Shade global actions. */
+/** Minimal privacy-safe AccessibilityService strictly for optional double-tap Lock Screen global action. */
 class LaunchAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
@@ -48,11 +48,6 @@ class LaunchAccessibilityService : AccessibilityService() {
             } else {
                 false
             }
-        }
-
-        fun openNotificationShade(): Boolean {
-            val svc = instance ?: return false
-            return runCatching { svc.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) }.getOrDefault(false)
         }
     }
 }
