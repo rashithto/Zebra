@@ -119,6 +119,7 @@ import com.example.ui.theme.SignalRed
 
 private enum class EditSheetTab(val label: String) {
     WIDGETS("Widgets"),
+    APPS("Apps"),
     QUICK_SETTINGS("Quick Settings"),
     WALLPAPER("Wallpaper"),
     STYLE("Style"),
@@ -155,6 +156,8 @@ fun HomeEditSheet(
     settings: LauncherSettings,
     currentPage: Int,
     torchOn: Boolean,
+    allApps: List<com.example.data.AppInfo> = emptyList(),
+    onAddAppToHome: (com.example.data.AppInfo) -> Unit = {},
     onAddPage: () -> Unit,
     onRemovePage: () -> Unit,
     onAddWidget: (BuiltInWidgetType, Int, Int) -> Unit,
@@ -284,6 +287,11 @@ fun HomeEditSheet(
                         onAddWidget = onAddWidget,
                         onPickSystemWidget = onPickSystemWidget,
                         onOpenCollector = { onOpenOverlay(ActiveOverlay.COLLECTOR) }
+                    )
+                    EditSheetTab.APPS -> EditAppsTab(
+                        allApps = allApps,
+                        settings = settings,
+                        onAddAppToHome = onAddAppToHome
                     )
                     EditSheetTab.QUICK_SETTINGS -> EditQuickSettingsTab(
                         settings = settings,
@@ -777,6 +785,75 @@ private fun EditStyleTab(
     Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FontChoice.entries.forEach { f ->
             MonoPillChip(f.label, selected = settings.widgetFont == f, onClick = { onUpdateSettings { it.copy(widgetFont = f) } })
+        }
+    }
+}
+
+@Composable
+private fun EditAppsTab(
+    allApps: List<com.example.data.AppInfo>,
+    settings: LauncherSettings,
+    onAddAppToHome: (com.example.data.AppInfo) -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val haptics = LocalHapticFeedback.current
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(allApps, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) allApps
+        else allApps.filter { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+    }
+
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        placeholder = { Text("Search apps to add", fontFamily = GeistFontFamily, fontSize = 14.sp) },
+        leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp)) },
+        singleLine = true,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.fillMaxWidth().testTag("edit_apps_search")
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        filtered.chunked(4).forEach { rowApps ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowApps.forEach { app ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onAddAppToHome(app)
+                            }
+                            .padding(vertical = 6.dp)
+                            .testTag("edit_add_app_${app.packageName}")
+                    ) {
+                        com.example.ui.components.LaunchAppIcon(
+                            bitmap = app.icon,
+                            label = app.label,
+                            size = 44.dp,
+                            monochrome = settings.monochromeIcons,
+                            monochromeGlyph = app.monochromeGlyph,
+                            showNotificationBadge = false,
+                            isWorkProfile = app.isWorkProfile,
+                            iconShape = settings.iconShape
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = app.label,
+                            fontFamily = GeistFontFamily,
+                            fontSize = 10.sp,
+                            color = palette.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                repeat((4 - rowApps.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
+            }
         }
     }
 }

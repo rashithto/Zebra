@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import android.appwidget.AppWidgetHost
-import android.widget.Toast
+import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -126,10 +126,12 @@ import androidx.compose.ui.unit.IntOffset
 import com.example.data.CaptureItem
 import com.example.data.PlacedSticker
 import com.example.services.AwayTimeState
+import com.example.services.LiveSystemState
 import com.example.services.PrivacyState
 import com.example.services.LaunchAccessibilityService
 import com.example.services.PermissionHelper
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.BluetoothConnected
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SignalCellularAlt
 import androidx.compose.material.icons.outlined.Wifi
@@ -178,7 +180,10 @@ data class HomeScreenState(
     val captures: List<CaptureItem> = emptyList(),
     val placedStickers: List<PlacedSticker> = emptyList(),
     val privacyState: PrivacyState = PrivacyState(),
-    val torchOn: Boolean = false
+    val torchOn: Boolean = false,
+    val liveState: LiveSystemState = LiveSystemState(),
+    val allApps: List<AppInfo> = emptyList(),
+    val drawerDragApp: AppInfo? = null
 )
 
 @Immutable
@@ -225,7 +230,10 @@ data class HomeScreenActions(
     val onPickSystemWidget: () -> Unit = {},
     val onAddControlTile: (com.example.data.ControlTileType) -> Unit = {},
     val onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit = {},
-    val onApplyWallpaperColors: () -> Unit = {}
+    val onApplyWallpaperColors: () -> Unit = {},
+    val onAddAppToHome: (AppInfo) -> Unit = {},
+    val onDropExternalAppAt: (AppInfo, Int, Int, Int, Boolean, Int) -> Unit = { _, _, _, _, _, _ -> },
+    val onCancelDrawerDrag: () -> Unit = {}
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -286,13 +294,11 @@ fun HomeScreen(
     }
 
     fun showDebugToast(msg: String) {
-        if (settings.debugGestureToasts) {
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        }
+        Log.d("LaunchGesture", msg)
     }
 
     fun openLaunchControlPanel(splitLeft: Boolean = false) {
-        showDebugToast("Control Panel opened")
+        Log.d("LaunchGesture", "Control Panel opened (splitLeft=$splitLeft)")
         if (splitLeft && settings.panelSplitMode) onOpenOverlay(ActiveOverlay.NOTIFICATIONS_PANEL)
         else onSwipeDown()
     }
@@ -467,8 +473,7 @@ fun HomeScreen(
             // Top Nothing-style mono status line (carrier left, BT/Wi-Fi/signal/pill battery right)
             if (settings.showTopStatusLine && !isEditMode && movingItem == null) {
                 NothingStatusLine(
-                    batteryPct = state.batteryInfo.first,
-                    isCharging = state.batteryInfo.second
+                    liveState = state.liveState
                 )
             }
             // Subtle top utility strip
@@ -479,7 +484,32 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (movingItem != null) {
+                if (state.drawerDragApp != null) {
+                    FrostedCard(
+                        cornerRadius = 50.dp,
+                        borderColor = palette.accent,
+                        backgroundColor = palette.frostedSheet,
+                        onClick = { actions.onCancelDrawerDrag() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "TAP A SLOT TO DROP ${state.drawerDragApp.label.uppercase().take(12)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.onSurface
+                            )
+                        }
+                    }
+                } else if (movingItem != null) {
                     FrostedCard(
                         cornerRadius = 50.dp,
                         borderColor = palette.accent,
@@ -675,7 +705,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            if (!settings.reduceMotion && settings.pageTransitionStyle != PageTransitionStyle.SLIDE) {
+                            if (!settings.performanceMode && !settings.reduceMotion && settings.pageTransitionStyle != PageTransitionStyle.SLIDE) {
                                 val offset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                                 when (settings.pageTransitionStyle) {
                                     PageTransitionStyle.SLIDE -> Unit
@@ -724,10 +754,13 @@ fun HomeScreen(
                             val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                             val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                             pageStickers.forEach { st ->
-                                val bmp = remember(st.filePath) {
-                                    runCatching { BitmapFactory.decodeFile(st.filePath) }.getOrNull()
+                                val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, key1 = st.filePath) {
+                                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { BitmapFactory.decodeFile(st.filePath) }.getOrNull()
+                                    }
                                 }
-                                if (bmp != null) {
+                                val stickerBmp = bmp
+                                if (stickerBmp != null) {
                                     var curX by remember(st.instanceId, st.xFraction) { mutableFloatStateOf(st.xFraction) }
                                     var curY by remember(st.instanceId, st.yFraction) { mutableFloatStateOf(st.yFraction) }
                                     var curScale by remember(st.instanceId, st.scale) { mutableFloatStateOf(st.scale) }
@@ -769,7 +802,7 @@ fun HomeScreen(
                                             )
                                     ) {
                                         Image(
-                                            bitmap = bmp.asImageBitmap(),
+                                            bitmap = stickerBmp.asImageBitmap(),
                                             contentDescription = "Collector sticker",
                                             modifier = Modifier.fillMaxSize()
                                         )
@@ -850,6 +883,8 @@ fun HomeScreen(
                     settings = settings,
                     currentPage = pagerState.currentPage,
                     torchOn = state.torchOn,
+                    allApps = state.allApps,
+                    onAddAppToHome = actions.onAddAppToHome,
                     onAddPage = onAddPage,
                     onRemovePage = onRemovePage,
                     onAddWidget = actions.onAddBuiltInWidget,
@@ -917,16 +952,21 @@ fun HomeScreen(
             }
 
             // 4-circle Dock with NO dock background
+            val dockItemsMemo = remember(homeItems) { homeItems.filter { it.isDock } }
             HomeDock(
                 settings = settings,
-                dockItems = homeItems.filter { it.isDock },
+                dockItems = dockItemsMemo,
                 appsByKey = appsByKey,
                 notificationCounts = notificationCounts,
                 iconOverrides = iconOverrides,
-                isMoving = movingItem != null,
+                isMoving = movingItem != null || state.drawerDragApp != null,
                 onLaunchApp = onLaunchApp,
                 onOpenAppMenu = onOpenAppMenu,
-                onDropDockSlot = { slot -> onDropMovingAt(0, 0, slot, true, slot) }
+                onDropDockSlot = { slot ->
+                    val ext = state.drawerDragApp
+                    if (ext != null) actions.onDropExternalAppAt(ext, 0, 0, slot, true, slot)
+                    else onDropMovingAt(0, 0, slot, true, slot)
+                }
             )
 
             // Below dock: frosted pill search bar (magnifier left, "Search" centered in Geist)
@@ -1138,7 +1178,12 @@ private fun HomePageGrid(
     val onLaunchApp = actions.onLaunchApp
     val onOpenAppMenu = actions.onOpenAppMenu
     val onOpenFolder = actions.onOpenFolder
-    val onDropMovingAt: (Int, Int) -> Unit = { r, c -> actions.onDropMovingAt(page, r, c, false, -1) }
+    val onDropMovingAt: (Int, Int) -> Unit = { r, c ->
+        val ext = state.drawerDragApp
+        if (ext != null) actions.onDropExternalAppAt(ext, page, r, c, false, -1)
+        else actions.onDropMovingAt(page, r, c, false, -1)
+    }
+    val isPlacingAny = movingItem != null || state.drawerDragApp != null
     val onRemoveHomeItem = actions.onRemoveHomeItem
     val onEditWidget = actions.onEditWidget
     val onResizeWidget = actions.onResizeWidget
@@ -1147,6 +1192,12 @@ private fun HomePageGrid(
     val onOpenCapture: () -> Unit = { actions.onOpenOverlay(ActiveOverlay.CAPTURE) }
 
     val palette = LaunchTokens.palette
+    val fullWidthWidgets = remember(pageWidgets, settings.gridColumns) {
+        pageWidgets.filter { it.colSpan >= settings.gridColumns.coerceAtMost(4) }
+    }
+    val halfWidgets = remember(pageWidgets, settings.gridColumns) {
+        pageWidgets.filter { it.colSpan < settings.gridColumns.coerceAtMost(4) }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1155,8 +1206,6 @@ private fun HomePageGrid(
     ) {
         // Render widgets cleanly at the top section of the page
         if (pageWidgets.isNotEmpty()) {
-            val fullWidthWidgets = pageWidgets.filter { it.colSpan >= settings.gridColumns.coerceAtMost(4) }
-            val halfWidgets = pageWidgets.filter { it.colSpan < settings.gridColumns.coerceAtMost(4) }
 
             fullWidthWidgets.forEach { widget ->
                 val isSelected = widget.id in selectedWidgetIds
@@ -1328,15 +1377,15 @@ private fun HomePageGrid(
                                 .then(
                                     if (isBatchSelected) {
                                         Modifier.border(2.dp, palette.accent, RoundedCornerShape(20.dp))
-                                    } else if (movingItem != null || isEditMode) {
+                                    } else if (isPlacingAny || isEditMode) {
                                         Modifier.border(
                                             1.dp,
-                                            if (movingItem != null) palette.outline else palette.outline.copy(alpha = 0.45f),
+                                            if (isPlacingAny) palette.accent.copy(alpha = 0.72f) else palette.outline.copy(alpha = 0.45f),
                                             RoundedCornerShape(20.dp)
                                         )
                                     } else Modifier
                                 )
-                                .clickable(enabled = movingItem != null || (batchSelectMode && item != null)) {
+                                .clickable(enabled = isPlacingAny || (batchSelectMode && item != null)) {
                                     if (batchSelectMode && item != null) onToggleSelectItem(item.id)
                                     else onDropMovingAt(r, c)
                                 }
@@ -1366,7 +1415,7 @@ private fun HomePageGrid(
                                         if (batchSelectMode) onToggleSelectItem(item.id)
                                         else onDropMovingAt(r, c)
                                     },
-                                    isMoving = movingItem != null
+                                    isMoving = isPlacingAny
                                 )
                             }
                         }
@@ -1969,6 +2018,7 @@ fun AppContextMenuDialog(
     onLaunchShortcut: (com.example.data.AppShortcutItem) -> Unit,
     onMove: () -> Unit,
     onAddToHome: () -> Unit,
+    onAddToDock: () -> Unit = {},
     onRemoveFromHome: () -> Unit,
     onToggleHide: () -> Unit,
     onSetIconOverride: (String) -> Unit,
@@ -1995,6 +2045,7 @@ fun AppContextMenuDialog(
                         label = app.label,
                         size = 44.dp,
                         monochrome = currentIconOverride != "ORIGINAL",
+                        monochromeGlyph = app.monochromeGlyph,
                         overrideCode = currentIconOverride.takeIf { it != "DEFAULT" }
                     )
                     Spacer(Modifier.width(12.dp))
@@ -2042,9 +2093,12 @@ fun AppContextMenuDialog(
                         onRemoveFromHome(); onDismiss()
                     }
                 } else {
-                    MenuActionRow(Icons.Outlined.Add, "Add to Home Screen") {
+                    MenuActionRow(Icons.Outlined.Add, "Add to Home") {
                         onAddToHome(); onDismiss()
                     }
+                }
+                MenuActionRow(Icons.Outlined.Apps, "Add to Dock") {
+                    onAddToDock(); onDismiss()
                 }
 
                 MenuActionRow(Icons.Outlined.Palette, "Icon Override") {
@@ -2130,21 +2184,18 @@ private fun MenuActionRow(
     }
 }
 
-/** Nothing OS 5.0 mono top status line: carrier left, BT/Wi-Fi/signal/pill battery right. */
+/** Nothing OS 5.0 mono top status line backed strictly by LiveSystemState (zero fake/static icons). */
 @Composable
 private fun NothingStatusLine(
-    batteryPct: Int,
-    isCharging: Boolean
+    liveState: LiveSystemState
 ) {
     val palette = LaunchTokens.palette
-    val context = LocalContext.current
-    val carrier = remember {
-        runCatching {
-            val tm = context.getSystemService(android.content.Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
-            tm?.networkOperatorName?.takeIf { it.isNotBlank() }?.uppercase() ?: "LAUNCH"
-        }.getOrDefault("LAUNCH")
-    }
     val tint = palette.onSurface.copy(alpha = 0.85f)
+    val leftLabel = when {
+        liveState.hasSim && !liveState.carrierName.isNullOrBlank() -> liveState.carrierName
+        liveState.airplaneModeOn -> "AIRPLANE"
+        else -> ""
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2153,37 +2204,66 @@ private fun NothingStatusLine(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = carrier,
+            text = leftLabel,
             fontFamily = GeistMonoFontFamily,
             fontSize = 11.sp,
             letterSpacing = 0.72.sp,
             color = tint,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(Icons.Outlined.Bluetooth, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
-            Icon(Icons.Outlined.Wifi, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
-            Icon(Icons.Outlined.SignalCellularAlt, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
-            // Pill-shaped battery indicator
+            if (liveState.btPermissionGranted && liveState.bluetoothEnabled) {
+                Icon(
+                    imageVector = if (liveState.bluetoothConnected) Icons.Outlined.BluetoothConnected else Icons.Outlined.Bluetooth,
+                    contentDescription = if (liveState.bluetoothConnected) "Bluetooth connected" else "Bluetooth on",
+                    tint = if (liveState.bluetoothConnected) tint else tint.copy(alpha = 0.55f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            if (liveState.wifiConnected) {
+                val wifiAlpha = when (liveState.wifiSignalLevel) {
+                    4 -> 1f
+                    3 -> 0.88f
+                    2 -> 0.72f
+                    1 -> 0.55f
+                    else -> 0.42f
+                }
+                Icon(
+                    imageVector = Icons.Outlined.Wifi,
+                    contentDescription = "Wi-Fi level ${liveState.wifiSignalLevel}",
+                    tint = tint.copy(alpha = wifiAlpha),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            if (liveState.hasSim && liveState.mobileConnected) {
+                Icon(
+                    imageVector = Icons.Outlined.SignalCellularAlt,
+                    contentDescription = "Mobile data active",
+                    tint = tint,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            // Pill-shaped live battery indicator (from sticky ACTION_BATTERY_CHANGED)
             Box(
                 modifier = Modifier
                     .height(16.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(if (isCharging) palette.accent else palette.onSurface.copy(alpha = 0.14f))
+                    .background(if (liveState.isCharging) palette.accent else palette.onSurface.copy(alpha = 0.14f))
                     .border(1.dp, tint.copy(alpha = 0.3f), RoundedCornerShape(50))
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "${batteryPct.coerceIn(0, 100)}%",
+                    text = "${liveState.batteryPct.coerceIn(0, 100)}%",
                     fontFamily = GeistMonoFontFamily,
                     fontSize = 9.sp,
                     letterSpacing = 0.4.sp,
-                    color = if (isCharging) Color.White else tint
+                    color = if (liveState.isCharging) Color.White else tint
                 )
             }
         }

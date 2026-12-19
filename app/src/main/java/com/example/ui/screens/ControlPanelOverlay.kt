@@ -123,9 +123,14 @@ import com.example.data.ThemeMode
 import com.example.services.BluetoothHelper
 import com.example.services.BtDeviceItem
 import com.example.services.LaunchNotificationListenerService
+import com.example.services.LiveSystemState
 import com.example.services.PermissionHelper
 import com.example.services.PrivacyState
 import com.example.services.SystemControlHelper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Hearing
@@ -256,18 +261,21 @@ fun ControlPanelOverlay(
     settings: LauncherSettings,
     initialTab: String = "CONTROLS",
     privacyState: PrivacyState = PrivacyState(),
+    liveState: LiveSystemState = LiveSystemState(),
     onShowMessage: (String) -> Unit = {},
     onToggleTorch: () -> Unit,
     onToggleTheme: () -> Unit,
     onSaveTiles: (List<ControlTileEntity>) -> Unit,
     onSaveLayoutJson: (String) -> Unit,
     onOpenOverlay: (ActiveOverlay) -> Unit,
+    isSystemOverlay: Boolean = false,
     onClose: () -> Unit
 ) {
     val palette = LaunchTokens.palette
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var editing by remember { mutableStateOf(false) }
@@ -276,36 +284,31 @@ fun ControlPanelOverlay(
     var showBluetoothSheet by remember { mutableStateOf(false) }
     var sizeMenuTarget by remember { mutableStateOf<PanelItem?>(null) }
 
-    var dndOn by remember { mutableStateOf(SystemControlHelper.isDndEnabled(context)) }
-    var autoRotateOn by remember { mutableStateOf(SystemControlHelper.isAutoRotateOn(context)) }
-    var ringerLabel by remember { mutableStateOf(SystemControlHelper.getRingerLabel(context)) }
-    var ringerMuted by remember { mutableStateOf(SystemControlHelper.isRingerMuted(context)) }
-    var brightness by remember { mutableFloatStateOf(SystemControlHelper.getBrightnessFraction(context)) }
-    var volume by remember { mutableFloatStateOf(SystemControlHelper.getVolumeFraction(context)) }
+    var brightness by remember { mutableFloatStateOf(liveState.brightnessFraction) }
+    var volume by remember { mutableFloatStateOf(liveState.volumeFraction) }
+    LaunchedEffect(liveState.brightnessFraction) { brightness = liveState.brightnessFraction }
+    LaunchedEffect(liveState.volumeFraction) { volume = liveState.volumeFraction }
     var swipeCloseAccum by remember { mutableFloatStateOf(0f) }
 
     val hasNotifAccess = remember(notifications) { PermissionHelper.hasNotificationAccess(context) }
 
-    // Subtle edit-mode jiggle
-    val jiggleTransition = rememberInfiniteTransition(label = "tileJiggle")
-    val jiggleAngle by jiggleTransition.animateFloat(
-        initialValue = -1.1f,
-        targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(tween(150), RepeatMode.Reverse),
-        label = "jiggleAngle"
-    )
-    val effectiveJiggle = if (editing && !settings.reduceMotion) jiggleAngle else 0f
+    // Shared edit-mode jiggle transition created ONLY when actively editing (zero idle animations!)
+    val effectiveJiggle = rememberSharedJiggleAngle(editing && !settings.reduceMotion && !settings.performanceMode)
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(15_000L)
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(15_000L)
+            }
         }
     }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dateFmt = remember { SimpleDateFormat("EEE, dd MMM", Locale.getDefault()) }
     val date = remember(now / 60_000L) { Date(now) }
-    val timeStr = remember(date) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(date) }
-    val dateStr = remember(date) { SimpleDateFormat("EEE, dd MMM", Locale.getDefault()).format(date).uppercase() }
+    val timeStr = remember(date, timeFmt) { timeFmt.format(date) }
+    val dateStr = remember(date, dateFmt) { dateFmt.format(date).uppercase() }
 
     val visibleItems = remember(items, settings.panelShowMediaCard) {
         if (settings.panelShowMediaCard) items else items.filterNot { it.type == ControlTileType.MEDIA }
@@ -330,25 +333,49 @@ fun ControlPanelOverlay(
         when (type) {
             ControlTileType.TORCH -> onToggleTorch()
             ControlTileType.DND -> {
+                val hasPerm = PermissionHelper.hasDndPolicy(context)
                 SystemControlHelper.toggleDnd(context)
-                dndOn = SystemControlHelper.isDndEnabled(context)
+                if (isSystemOverlay && !hasPerm) onClose()
             }
             ControlTileType.ROTATION -> {
+                val hasPerm = PermissionHelper.hasWriteSettings(context)
                 SystemControlHelper.toggleRotationLock(context)
-                autoRotateOn = SystemControlHelper.isAutoRotateOn(context)
+                if (isSystemOverlay && !hasPerm) onClose()
             }
             ControlTileType.SOUND -> {
+                val hasPerm = PermissionHelper.hasDndPolicy(context)
                 SystemControlHelper.cycleRingerMode(context)
-                ringerLabel = SystemControlHelper.getRingerLabel(context)
-                ringerMuted = SystemControlHelper.isRingerMuted(context)
+                if (isSystemOverlay && !hasPerm) onClose()
             }
             ControlTileType.DARK_MODE -> onToggleTheme()
-            ControlTileType.WIFI -> SystemControlHelper.openSystemPanel(context, "wifi")
-            ControlTileType.BLUETOOTH -> showBluetoothSheet = true
-            ControlTileType.AIRPLANE -> SystemControlHelper.openSystemPanel(context, "airplane")
-            ControlTileType.MOBILE_DATA -> SystemControlHelper.openSystemPanel(context, "data")
-            ControlTileType.LOCATION -> SystemControlHelper.openSystemPanel(context, "location")
-            ControlTileType.BATTERY_SAVER -> SystemControlHelper.openSystemPanel(context, "battery_saver")
+            ControlTileType.WIFI -> {
+                SystemControlHelper.openSystemPanel(context, "wifi")
+                if (isSystemOverlay) onClose()
+            }
+            ControlTileType.BLUETOOTH -> {
+                if (isSystemOverlay) {
+                    SystemControlHelper.openSystemPanel(context, "bluetooth")
+                    onClose()
+                } else {
+                    showBluetoothSheet = true
+                }
+            }
+            ControlTileType.AIRPLANE -> {
+                SystemControlHelper.openSystemPanel(context, "airplane")
+                if (isSystemOverlay) onClose()
+            }
+            ControlTileType.MOBILE_DATA -> {
+                SystemControlHelper.openSystemPanel(context, "data")
+                if (isSystemOverlay) onClose()
+            }
+            ControlTileType.LOCATION -> {
+                SystemControlHelper.openSystemPanel(context, "location")
+                if (isSystemOverlay) onClose()
+            }
+            ControlTileType.BATTERY_SAVER -> {
+                SystemControlHelper.openSystemPanel(context, "battery_saver")
+                if (isSystemOverlay) onClose()
+            }
             ControlTileType.AOD -> onOpenOverlay(ActiveOverlay.AOD)
             ControlTileType.WALLPAPER -> onOpenOverlay(ActiveOverlay.WALLPAPER)
             ControlTileType.SETTINGS -> onOpenOverlay(ActiveOverlay.SETTINGS)
@@ -357,30 +384,40 @@ fun ControlPanelOverlay(
     }
 
     fun isTileActive(type: ControlTileType): Boolean = when (type) {
-        ControlTileType.TORCH -> torchOn
-        ControlTileType.DND -> dndOn
-        ControlTileType.ROTATION -> !autoRotateOn
-        ControlTileType.SOUND -> ringerMuted
+        ControlTileType.WIFI -> liveState.wifiConnected
+        ControlTileType.BLUETOOTH -> liveState.btPermissionGranted && liveState.bluetoothEnabled
+        ControlTileType.AIRPLANE -> liveState.airplaneModeOn
+        ControlTileType.MOBILE_DATA -> liveState.mobileConnected
+        ControlTileType.BATTERY_SAVER -> liveState.batterySaverOn
+        ControlTileType.TORCH -> liveState.torchOn
+        ControlTileType.DND -> liveState.dndEnabled
+        ControlTileType.ROTATION -> liveState.rotationLocked
+        ControlTileType.SOUND -> liveState.ringerMuted
         ControlTileType.DARK_MODE -> settings.themeMode == ThemeMode.DARK
         ControlTileType.MEDIA -> media.isPlaying
         else -> false
     }
 
     fun tileSubtitle(type: ControlTileType): String = when (type) {
-        ControlTileType.TORCH -> if (torchOn) "ON" else "OFF"
-        ControlTileType.DND -> if (dndOn) "ACTIVE" else "OFF"
-        ControlTileType.ROTATION -> if (!autoRotateOn) "LOCKED" else "AUTO"
-        ControlTileType.SOUND -> ringerLabel.uppercase()
+        ControlTileType.TORCH -> if (liveState.torchOn) "ON" else "OFF"
+        ControlTileType.DND -> if (liveState.dndEnabled) "ACTIVE" else "OFF"
+        ControlTileType.ROTATION -> if (liveState.rotationLocked) "LOCKED" else "AUTO"
+        ControlTileType.SOUND -> liveState.ringerLabel.uppercase()
         ControlTileType.DARK_MODE -> if (settings.themeMode == ThemeMode.DARK) "DARK" else "LIGHT"
         ControlTileType.BRIGHTNESS -> "${(brightness * 100).roundToInt()}%"
         ControlTileType.VOLUME -> "${(volume * 100).roundToInt()}%"
         ControlTileType.MEDIA -> media.artist
-        ControlTileType.WIFI -> "System panel"
-        ControlTileType.BLUETOOTH -> "Devices"
-        ControlTileType.MOBILE_DATA -> "Network"
-        ControlTileType.AIRPLANE -> "Mode"
-        ControlTileType.LOCATION -> "GPS"
-        ControlTileType.BATTERY_SAVER -> "Power"
+        ControlTileType.WIFI -> if (liveState.wifiConnected) "ON · Tap to open" else "OFF · Tap to open"
+        ControlTileType.BLUETOOTH -> when {
+            !liveState.btPermissionGranted -> "Tap to open"
+            liveState.bluetoothConnected -> "Connected · Open"
+            liveState.bluetoothEnabled -> "ON · Tap to open"
+            else -> "OFF · Tap to open"
+        }
+        ControlTileType.MOBILE_DATA -> if (liveState.mobileConnected) "ON · Tap to open" else "OFF · Tap to open"
+        ControlTileType.AIRPLANE -> if (liveState.airplaneModeOn) "ON · Tap to open" else "OFF · Tap to open"
+        ControlTileType.LOCATION -> "Tap to open"
+        ControlTileType.BATTERY_SAVER -> if (liveState.batterySaverOn) "ON · Tap to open" else "OFF · Tap to open"
         ControlTileType.AOD -> "Clock"
         ControlTileType.WALLPAPER -> "Studio"
         ControlTileType.SETTINGS -> "Launch"
@@ -389,14 +426,14 @@ fun ControlPanelOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.frostedSheet.copy(alpha = 0.90f))
+            .background(if (settings.performanceMode) palette.background else palette.background.copy(alpha = 0.96f))
             .clickable(onClick = onClose)
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         DotGridBackground(
             modifier = Modifier.fillMaxSize(),
-            dotColor = if (editing) palette.onSurface.copy(alpha = 0.14f) else palette.dotSubtle.copy(alpha = 0.28f)
+            dotColor = if (editing) palette.onSurface.copy(alpha = 0.14f) else palette.dotSubtle.copy(alpha = 0.24f)
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -813,15 +850,21 @@ fun ControlPanelOverlay(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         notifications.forEach { notif ->
-                            NotificationShadeCard(
-                                entry = notif,
-                                cornerDp = cornerDp,
-                                onOpen = {
-                                    LaunchNotificationListenerService.openNotification(notif.key)
-                                    onClose()
-                                },
-                                onDismiss = { LaunchNotificationListenerService.dismissNotification(notif.key) }
-                            )
+                            androidx.compose.runtime.key(notif.key) {
+                                NotificationShadeCard(
+                                    entry = notif,
+                                    cornerDp = cornerDp,
+                                    onOpen = {
+                                        LaunchNotificationListenerService.openNotification(notif.key, context, notif.packageName)
+                                        onClose()
+                                    },
+                                    onAction = { idx ->
+                                        LaunchNotificationListenerService.invokeNotificationAction(notif.key, idx, context)
+                                        if (notif.actions.getOrNull(idx)?.hasRemoteInput == true) onClose()
+                                    },
+                                    onDismiss = { LaunchNotificationListenerService.dismissNotification(notif.key) }
+                                )
+                            }
                         }
                     }
                 }
@@ -852,10 +895,10 @@ fun ControlPanelOverlay(
             }
         }
 
-        // Size Picker Menu (when tapping a tile in Edit Mode)
+        // Size Picker Menu (inline modal in system overlay mode to avoid child-window BadTokenException)
         sizeMenuTarget?.let { target ->
-            BasicAlertDialog(onDismissRequest = { sizeMenuTarget = null }) {
-                FlatCard(cornerRadius = 28.dp, modifier = Modifier.fillMaxWidth()) {
+            val modalBody: @Composable () -> Unit = {
+                FlatCard(cornerRadius = 28.dp, modifier = Modifier.fillMaxWidth().clickable(enabled = false) {}) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("RESIZE · ${target.type.label.uppercase()}", style = MaterialTheme.typography.labelLarge, color = palette.onSurface)
                         target.type.allowedSizes.forEach { size ->
@@ -880,14 +923,26 @@ fun ControlPanelOverlay(
                     }
                 }
             }
+            if (isSystemOverlay) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { sizeMenuTarget = null }
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) { modalBody() }
+            } else {
+                BasicAlertDialog(onDismissRequest = { sizeMenuTarget = null }) { modalBody() }
+            }
         }
 
         // Plus button: Add Tile tray
         if (showAddTray) {
             val existingTypes = items.map { it.type }.toSet()
             val available = ControlTileType.entries.filter { it !in existingTypes }
-            BasicAlertDialog(onDismissRequest = { showAddTray = false }) {
-                FlatCard(cornerRadius = 28.dp, modifier = Modifier.fillMaxWidth()) {
+            val trayBody: @Composable () -> Unit = {
+                FlatCard(cornerRadius = 28.dp, modifier = Modifier.fillMaxWidth().clickable(enabled = false) {}) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("ADD TILES", style = MaterialTheme.typography.labelLarge, color = palette.onSurface)
@@ -928,9 +983,21 @@ fun ControlPanelOverlay(
                     }
                 }
             }
+            if (isSystemOverlay) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { showAddTray = false }
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) { trayBody() }
+            } else {
+                BasicAlertDialog(onDismissRequest = { showAddTray = false }) { trayBody() }
+            }
         }
 
-        if (showBluetoothSheet) {
+        if (showBluetoothSheet && !isSystemOverlay) {
             BluetoothDevicesSheet(
                 onShowMessage = onShowMessage,
                 onDismiss = { showBluetoothSheet = false }
@@ -1488,33 +1555,119 @@ private fun MediaTileContent(
 }
 
 @Composable
+private fun rememberSharedJiggleAngle(enabled: Boolean): Float {
+    if (!enabled) return 0f
+    val jiggleTransition = rememberInfiniteTransition(label = "tileJiggle")
+    val jiggleAngle by jiggleTransition.animateFloat(
+        initialValue = -1.1f,
+        targetValue = 1.1f,
+        animationSpec = infiniteRepeatable(tween(150), RepeatMode.Reverse),
+        label = "jiggleAngle"
+    )
+    return jiggleAngle
+}
+
+@Composable
 private fun NotificationShadeCard(
     entry: NotificationEntry,
     cornerDp: Dp,
     onOpen: () -> Unit,
+    onAction: (Int) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val palette = LaunchTokens.palette
-    val timeLabel = remember(entry.postTime) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(entry.postTime))
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val timeLabel = remember(entry.postTime, timeFmt) {
+        timeFmt.format(Date(entry.postTime))
     }
+    var swipeOffsetX by remember(entry.key) { mutableFloatStateOf(0f) }
 
-    FlatCard(cornerRadius = cornerDp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp).fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(palette.accent))
-                    Text(entry.appLabel.uppercase(), style = MaterialTheme.typography.labelMedium, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    Text("· $timeLabel", style = MaterialTheme.typography.labelMedium, fontSize = 9.sp, color = palette.muted)
-                }
-                Text(entry.title, style = MaterialTheme.typography.titleMedium, color = palette.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (entry.text.isNotBlank()) {
-                    Text(entry.text, style = MaterialTheme.typography.bodyMedium, color = palette.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (entry.isClearable) {
+                    Modifier.pointerInput(entry.key) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (kotlin.math.abs(swipeOffsetX) > size.width * 0.30f) {
+                                    onDismiss()
+                                } else {
+                                    swipeOffsetX = 0f
+                                }
+                            },
+                            onDragCancel = { swipeOffsetX = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                swipeOffsetX += dragAmount
+                            }
+                        )
+                    }
+                } else Modifier
+            )
+            .offset { IntOffset(swipeOffsetX.roundToInt(), 0) }
+            .graphicsLayer {
+                alpha = (1f - (kotlin.math.abs(swipeOffsetX) / 520f)).coerceIn(0.25f, 1f)
             }
-            if (entry.isClearable) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = palette.muted, modifier = Modifier.size(16.dp))
+    ) {
+        FlatCard(cornerRadius = cornerDp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = if (entry.actions.isNotEmpty()) 6.dp else 12.dp)
+                        .fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(palette.accent))
+                            Text(
+                                entry.appLabel.uppercase(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text("· $timeLabel", style = MaterialTheme.typography.labelMedium, fontSize = 9.sp, color = palette.muted)
+                            if (!entry.isClearable) {
+                                Text("· ONGOING", style = MaterialTheme.typography.labelSmall, fontSize = 8.sp, color = palette.muted)
+                            }
+                        }
+                        Text(entry.title, style = MaterialTheme.typography.titleMedium, color = palette.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (entry.text.isNotBlank()) {
+                            Text(entry.text, style = MaterialTheme.typography.bodyMedium, color = palette.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (entry.isClearable) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = palette.muted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                if (entry.actions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        entry.actions.forEach { act ->
+                            Text(
+                                text = act.title.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.elevated)
+                                    .border(1.dp, palette.outline, RoundedCornerShape(50))
+                                    .clickable { onAction(act.index) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

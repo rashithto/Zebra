@@ -32,10 +32,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import com.example.ui.components.FrameTimeOverlay
+import com.example.ui.components.LaunchAppIcon
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -48,6 +56,8 @@ import com.example.data.WidgetStyleConfig
 import com.example.data.DynamicIslandSettings
 import com.example.services.AwayTimeTracker
 import com.example.services.BiometricHelper
+import com.example.services.ControlPanelOverlayManager
+import com.example.services.ControlPanelOverlayService
 import com.example.services.DeviceTelemetryHelper
 import com.example.services.DynamicIslandManager
 import com.example.services.PrivacyIndicatorHelper
@@ -121,6 +131,30 @@ class MainActivity : FragmentActivity() {
                 DynamicIslandManager.updateAccentColor(settings.accentColorHex.toInt())
                 DynamicIslandManager.applySettings(this@MainActivity, parsedIsland)
             }
+            LaunchedEffect(
+                settings.overlayPanelEnabled,
+                settings.overlayEdgeStripEnabled,
+                settings.overlayEdgeStripWidth,
+                settings.overlayEdgeStripHeightDp,
+                settings.overlayEdgeStripOffsetYDp,
+                settings.overlayEdgeStripSensitivity,
+                settings.overlayEdgeStripDoubleTap,
+                settings.overlayEdgeStripTwoFingerSwipe,
+                settings.overlayFloatingHandleEnabled,
+                settings.overlayFloatingHandleAutoHide,
+                settings.overlayFloatingHandleOffsetXDp,
+                settings.overlayFloatingHandleOffsetYDp,
+                settings.overlayHideInFullscreen,
+                settings.overlayHideWhenKeyboardOpen,
+                settings.overlayPillTriggerEnabled,
+                settings.overlayHapticOnOpen
+            ) {
+                ControlPanelOverlayManager.applySettings(this@MainActivity, settings)
+                DynamicIslandManager.syncOverlayService(this@MainActivity)
+            }
+            LaunchedEffect(Unit) {
+                handleLaunchIntent(intent)
+            }
             LaunchTheme(
                 themeMode = settings.themeMode,
                 surfaceStyle = settings.surfaceStyle,
@@ -153,17 +187,32 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         runCatching { appWidgetHost.startListening() }
+        viewModel.startSystemMonitoring()
     }
 
     override fun onResume() {
         super.onResume()
         PrivacyIndicatorHelper.refresh(this)
         viewModel.refreshPermissions()
-        viewModel.refreshBatteryOnly()
+        ControlPanelOverlayManager.applySettings(this, viewModel.settings.value)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(ControlPanelOverlayService.EXTRA_OPEN_LAUNCH_OVERLAY) ?: return
+        intent.removeExtra(ControlPanelOverlayService.EXTRA_OPEN_LAUNCH_OVERLAY)
+        val overlay = runCatching { ActiveOverlay.valueOf(target) }.getOrNull() ?: return
+        viewModel.setOverlay(overlay)
     }
 
     override fun onStop() {
         super.onStop()
+        viewModel.stopSystemMonitoring()
         runCatching { appWidgetHost.stopListening() }
     }
 
@@ -206,6 +255,8 @@ private fun LaunchRoot(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val allApps by viewModel.allApps.collectAsStateWithLifecycle()
+    val filteredDrawerApps by viewModel.filteredDrawerApps.collectAsStateWithLifecycle()
+    val drawerDragApp by viewModel.drawerDragApp.collectAsStateWithLifecycle()
     val appsByKey by viewModel.appsByKey.collectAsStateWithLifecycle()
     val homeItems by viewModel.homeItems.collectAsStateWithLifecycle()
     val folders by viewModel.folders.collectAsStateWithLifecycle()
@@ -231,6 +282,7 @@ private fun LaunchRoot(
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val torchOn by viewModel.torchOn.collectAsStateWithLifecycle()
     val batteryInfo by viewModel.batteryInfo.collectAsStateWithLifecycle()
+    val liveSystemState by viewModel.liveSystemState.collectAsStateWithLifecycle()
     val stopwatchRunning by viewModel.stopwatchRunning.collectAsStateWithLifecycle()
     val stopwatchElapsedMs by viewModel.stopwatchElapsedMs.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
@@ -250,6 +302,7 @@ private fun LaunchRoot(
     val placedStickers by viewModel.placedStickers.collectAsStateWithLifecycle()
     val captures by viewModel.captures.collectAsStateWithLifecycle()
     val availableIconPacks by viewModel.availableIconPacks.collectAsStateWithLifecycle()
+    var dragFingerOffset by remember { mutableStateOf(Offset.Zero) }
 
     val widgetPickLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -296,35 +349,47 @@ private fun LaunchRoot(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        val homeState = HomeScreenState(
-            settings = settings,
-            appsByKey = appsByKey,
-            homeItems = homeItems,
-            folders = folders,
-            widgets = widgets,
-            widgetConfigs = widgetConfigs,
-            notificationCounts = notificationCounts,
-            iconOverrides = iconOverrides,
-            isEditMode = isEditMode,
-            movingItem = movingItem,
-            openFolderId = openFolderId,
-            weather = weather,
-            batteryInfo = batteryInfo,
-            todos = todos,
-            noteText = noteText,
-            pinnedNotes = pinnedNotes,
-            stopwatchElapsedMs = stopwatchElapsedMs,
-            stopwatchRunning = stopwatchRunning,
-            stopwatchLaps = stopwatchLaps,
-            stepsCount = stepsCount,
-            media = activeMedia,
-            appWidgetHost = appWidgetHost,
-            awayState = awayState,
-            captures = captures,
-            placedStickers = placedStickers,
-            privacyState = privacyState,
-            torchOn = torchOn
-        )
+        val homeState = remember(
+            settings, appsByKey, homeItems, folders, widgets, widgetConfigs,
+            notificationCounts, iconOverrides, isEditMode, movingItem, openFolderId,
+            weather, batteryInfo, todos, noteText, pinnedNotes,
+            stopwatchElapsedMs, stopwatchRunning, stopwatchLaps, stepsCount,
+            activeMedia, awayState, captures, placedStickers, privacyState,
+            torchOn, liveSystemState, allApps, drawerDragApp
+        ) {
+            HomeScreenState(
+                settings = settings,
+                appsByKey = appsByKey,
+                homeItems = homeItems,
+                folders = folders,
+                widgets = widgets,
+                widgetConfigs = widgetConfigs,
+                notificationCounts = notificationCounts,
+                iconOverrides = iconOverrides,
+                isEditMode = isEditMode,
+                movingItem = movingItem,
+                openFolderId = openFolderId,
+                weather = weather,
+                batteryInfo = batteryInfo,
+                todos = todos,
+                noteText = noteText,
+                pinnedNotes = pinnedNotes,
+                stopwatchElapsedMs = stopwatchElapsedMs,
+                stopwatchRunning = stopwatchRunning,
+                stopwatchLaps = stopwatchLaps,
+                stepsCount = stepsCount,
+                media = activeMedia,
+                appWidgetHost = appWidgetHost,
+                awayState = awayState,
+                captures = captures,
+                placedStickers = placedStickers,
+                privacyState = privacyState,
+                torchOn = torchOn,
+                liveState = liveSystemState,
+                allApps = allApps,
+                drawerDragApp = drawerDragApp
+            )
+        }
         val homeActions = remember(viewModel) {
             HomeScreenActions(
                 onPageChanged = viewModel::setCurrentPage,
@@ -372,20 +437,27 @@ private fun LaunchRoot(
                 },
                 onAddControlTile = viewModel::addControlTileToPanel,
                 onUpdateSettings = viewModel::updateSettings,
-                onApplyWallpaperColors = { viewModel.applyWallpaperColorsIfEnabled(forceEnable = true) }
+                onApplyWallpaperColors = { viewModel.applyWallpaperColorsIfEnabled(forceEnable = true) },
+                onAddAppToHome = viewModel::addAppToHome,
+                onDropExternalAppAt = viewModel::dropExternalAppAt,
+                onCancelDrawerDrag = viewModel::cancelDrawerDrag
             )
         }
+        val hideHomeBehindOverlay = activeOverlay == ActiveOverlay.DRAWER ||
+            activeOverlay == ActiveOverlay.CONTROL_PANEL ||
+            activeOverlay == ActiveOverlay.NOTIFICATIONS_PANEL
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = if (activeOverlay == ActiveOverlay.DRAWER) 0f else 1f }
+                .graphicsLayer { alpha = if (hideHomeBehindOverlay) 0f else 1f }
         ) {
             HomeScreen(state = homeState, actions = homeActions)
         }
 
         val speedFactor = settings.animationSpeed.coerceIn(0.5f, 2.0f)
+        val effectiveReduceMotion = settings.reduceMotion || settings.performanceMode
         val overlayStiffness = (Spring.StiffnessMediumLow * speedFactor).coerceIn(220f, 1200f)
-        val overlayDamping = if (settings.reduceMotion) {
+        val overlayDamping = if (effectiveReduceMotion) {
             Spring.DampingRatioNoBouncy
         } else {
             (1.0f - settings.animationBounciness.coerceIn(0f, 1f) * 0.36f).coerceIn(0.64f, 1.0f)
@@ -395,17 +467,17 @@ private fun LaunchRoot(
         // App Drawer (full-height fluid spring slide up)
         AnimatedVisibility(
             visible = activeOverlay == ActiveOverlay.DRAWER,
-            enter = if (settings.reduceMotion) fadeIn(tween(120)) else slideInVertically(
+            enter = if (effectiveReduceMotion) fadeIn(tween(90)) else slideInVertically(
                 initialOffsetY = { it },
                 animationSpec = spring(dampingRatio = overlayDamping, stiffness = overlayStiffness)
             ) + fadeIn(tween(overlayFadeDuration)),
-            exit = if (settings.reduceMotion) fadeOut(tween(100)) else slideOutVertically(
+            exit = if (effectiveReduceMotion) fadeOut(tween(80)) else slideOutVertically(
                 targetOffsetY = { it },
                 animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = overlayStiffness * 1.25f)
             ) + fadeOut(tween((overlayFadeDuration * 0.85f).toInt()))
         ) {
             AppDrawerSheet(
-                allApps = allApps,
+                allApps = filteredDrawerApps,
                 hiddenAppKeys = hiddenKeys,
                 settings = settings,
                 notificationCounts = notificationCounts,
@@ -418,6 +490,10 @@ private fun LaunchRoot(
                 onSearchChange = viewModel::updateSearchQuery,
                 onLaunchApp = viewModel::launchApp,
                 onLongPressApp = { viewModel.openAppMenu(it, null) },
+                onStartDragApp = { app, rootPos ->
+                    dragFingerOffset = rootPos
+                    viewModel.startDrawerDrag(app)
+                },
                 onToggleLayout = viewModel::setDrawerLayout,
                 onToggleSort = viewModel::setDrawerSort,
                 onRequestHiddenUnlock = ::requestHiddenUnlock,
@@ -430,11 +506,11 @@ private fun LaunchRoot(
         // Control Panel & Split Notifications Panel (full-height fluid spring slide down)
         AnimatedVisibility(
             visible = activeOverlay == ActiveOverlay.CONTROL_PANEL || activeOverlay == ActiveOverlay.NOTIFICATIONS_PANEL,
-            enter = if (settings.reduceMotion) fadeIn(tween(120)) else slideInVertically(
+            enter = if (effectiveReduceMotion) fadeIn(tween(90)) else slideInVertically(
                 initialOffsetY = { -it },
                 animationSpec = spring(dampingRatio = overlayDamping, stiffness = overlayStiffness)
             ) + fadeIn(tween(overlayFadeDuration)),
-            exit = if (settings.reduceMotion) fadeOut(tween(100)) else slideOutVertically(
+            exit = if (effectiveReduceMotion) fadeOut(tween(80)) else slideOutVertically(
                 targetOffsetY = { -it },
                 animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = overlayStiffness * 1.25f)
             ) + fadeOut(tween((overlayFadeDuration * 0.85f).toInt()))
@@ -448,6 +524,7 @@ private fun LaunchRoot(
                 settings = settings,
                 initialTab = if (activeOverlay == ActiveOverlay.NOTIFICATIONS_PANEL) "NOTIFICATIONS" else "CONTROLS",
                 privacyState = privacyState,
+                liveState = liveSystemState,
                 onShowMessage = viewModel::showMessage,
                 onToggleTorch = viewModel::toggleTorch,
                 onToggleTheme = {
@@ -476,6 +553,7 @@ private fun LaunchRoot(
                 onBuildThemeJson = viewModel::buildThemeJson,
                 onRestoreJson = viewModel::restoreBackupJson,
                 onShowMessage = viewModel::showMessage,
+                onRunSelfCheck = viewModel::runSelfCheck,
                 onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
             )
         }
@@ -613,6 +691,7 @@ private fun LaunchRoot(
                     selectedHomeItem?.let { viewModel.startMovingItem(it) }
                 },
                 onAddToHome = { viewModel.addAppToHome(menuApp) },
+                onAddToDock = { viewModel.addAppToDock(menuApp) },
                 onRemoveFromHome = {
                     selectedHomeItem?.let { viewModel.removeHomeItem(it) }
                 },
@@ -648,28 +727,42 @@ private fun LaunchRoot(
             )
         }
 
-        // Minimal monochrome toast pill
-        AnimatedVisibility(
-            visible = toastMessage != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 110.dp)
-        ) {
-            val palette = LaunchTokens.palette
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = palette.inverseSurface,
-                modifier = Modifier.background(palette.inverseSurface, RoundedCornerShape(50))
+        // Floating icon preview while dragging from drawer (positioned in draw phase with zero recomposition)
+        val dragging = drawerDragApp
+        if (dragging != null) {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (dragFingerOffset.x - 84f).roundToInt(),
+                            (dragFingerOffset.y - 160f).roundToInt()
+                        )
+                    }
+                    .graphicsLayer {
+                        scaleX = 1.12f
+                        scaleY = 1.12f
+                        alpha = 0.92f
+                    }
             ) {
-                Text(
-                    text = toastMessage.orEmpty().uppercase(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.onInverseSurface,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                LaunchAppIcon(
+                    bitmap = dragging.icon,
+                    label = dragging.label,
+                    size = 58.dp,
+                    monochrome = settings.monochromeIcons,
+                    monochromeGlyph = dragging.monochromeGlyph,
+                    showNotificationBadge = false,
+                    iconShape = settings.iconShape
                 )
             }
+        }
+
+        // Optional debug frame-time / FPS overlay
+        if (settings.showFrameTimeOverlay) {
+            FrameTimeOverlay(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 42.dp, start = 12.dp)
+            )
         }
     }
 }

@@ -80,7 +80,19 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Translucent no-history trampoline for Quick Settings tile, shortcut & widget -->
+        <activity
+            android:name=".OpenPanelTrampolineActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Accessibility service strictly for optional double-tap lock screen -->
         <service
@@ -116,6 +128,41 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="floating_status_pill_overlay" />
         </service>
+
+        <!-- Control Panel over apps overlay foreground service -->
+        <service
+            android:name=".services.ControlPanelOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="control_panel_system_overlay" />
+        </service>
+
+        <!-- System Quick Settings tile ("Launch Panel") -->
+        <service
+            android:name=".services.LaunchPanelTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/qs_tile_launch_panel"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Home screen widget button to open Launch Panel overlay -->
+        <receiver
+            android:name=".LaunchPanelWidgetProvider"
+            android:exported="true"
+            android:label="@string/qs_tile_launch_panel">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/launch_panel_widget_info" />
+        </receiver>
 
     </application>
 

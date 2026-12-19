@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import android.content.pm.LauncherApps
 import android.os.UserHandle
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActiveOverlay
@@ -47,12 +48,15 @@ import com.example.services.AwayTimeTracker
 import com.example.services.IconPackHelper
 import com.example.services.IconPackInfo
 import com.example.services.LaunchNotificationListenerService
+import com.example.services.LiveSystemState
+import com.example.services.LiveSystemStateMonitor
 import com.example.services.MathEvaluator
 import com.example.services.PermissionHelper
 import com.example.services.PrivacyIndicatorHelper
 import com.example.services.PrivacyState
 import com.example.services.SystemControlHelper
 import com.example.services.WallpaperColorExtractor
+import com.example.ui.components.PreRenderedIconCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -61,6 +65,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +77,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val collectorStorage = CollectorStorage(context)
     private val captureStorage = CaptureStorage(context)
     val appLoader = AppLoader(context)
+    val liveSystemMonitor = LiveSystemStateMonitor(context)
+    val liveSystemState: StateFlow<LiveSystemState> = liveSystemMonitor.state
     private val weatherClient = WeatherClient()
 
     val settings: StateFlow<LauncherSettings> = settingsStore.settingsFlow
@@ -144,7 +151,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val allApps: StateFlow<List<AppInfo>> = _allApps.asStateFlow()
 
     val appsByKey: StateFlow<Map<String, AppInfo>> = _allApps
-        .combine(MutableStateFlow(Unit)) { list, _ -> list.associateBy { it.key } }
+        .combine(MutableStateFlow(Unit)) { list, _ ->
+            buildMap {
+                list.forEach { app ->
+                    put(app.key, app)
+                    // Keep legacy pkg|userSerial alias so older Room rows continue to resolve seamlessly
+                    putIfAbsent("${app.packageName}|${app.userSerial}", app)
+                }
+            }
+        }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     private val _activeOverlay = MutableStateFlow(ActiveOverlay.NONE)
@@ -205,26 +221,60 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _selectedHomeItemForMenu = MutableStateFlow<HomeItemEntity?>(null)
     val selectedHomeItemForMenu: StateFlow<HomeItemEntity?> = _selectedHomeItemForMenu.asStateFlow()
 
+    private val _drawerDragApp = MutableStateFlow<AppInfo?>(null)
+    val drawerDragApp: StateFlow<AppInfo?> = _drawerDragApp.asStateFlow()
+
+    /** Filtered & sorted drawer apps computed off the main thread for jitter-free 120Hz scrolling. */
+    val filteredDrawerApps: StateFlow<List<AppInfo>> = combine(
+        _allApps,
+        hiddenAppKeys,
+        _searchQuery,
+        settings,
+        _showHiddenInDrawer
+    ) { all, hidden, query, s, showHidden ->
+        val base = if (showHidden) all.filter { it.key in hidden } else all.filter { it.key !in hidden }
+        val q = query.trim().lowercase()
+        val matching = if (q.isEmpty()) base else base.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+        when (s.drawerSort) {
+            DrawerSort.NAME -> matching.sortedBy { it.label.lowercase() }
+            DrawerSort.USAGE -> matching.sortedWith(
+                compareByDescending<AppInfo> { it.usageTimeMs }.thenBy { it.label.lowercase() }
+            )
+            DrawerSort.INSTALL_DATE -> matching.sortedWith(
+                compareByDescending<AppInfo> { it.installTimeMs }.thenBy { it.label.lowercase() }
+            )
+        }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val packageCallback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String?, user: UserHandle?) {
             if (packageName != null) appLoader.clearCacheForPackage(packageName)
+            PreRenderedIconCache.clear()
             reloadApps()
         }
 
         override fun onPackageAdded(packageName: String?, user: UserHandle?) {
+            PreRenderedIconCache.clear()
             reloadApps()
         }
 
         override fun onPackageChanged(packageName: String?, user: UserHandle?) {
             if (packageName != null) appLoader.clearCacheForPackage(packageName)
+            PreRenderedIconCache.clear()
             reloadApps()
         }
 
         override fun onPackagesAvailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) {
+            PreRenderedIconCache.clear()
             reloadApps()
         }
 
         override fun onPackagesUnavailable(packageNames: Array<out String>?, user: UserHandle?, replacing: Boolean) {
+            PreRenderedIconCache.clear()
             reloadApps()
         }
     }
@@ -232,22 +282,38 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     init {
         appLoader.registerPackageCallback(packageCallback)
         viewModelScope.launch {
+            liveSystemMonitor.state.collect { st ->
+                _batteryInfo.value = st.batteryPct to st.isCharging
+                _torchOn.value = st.torchOn
+            }
+        }
+        viewModelScope.launch {
             repository.ensureDefaultsSeeded()
             _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
             val apps = applyIconPackIfSelected(appLoader.loadInstalledApps(includeUsage = true), settings.value.selectedIconPackPackage)
             _allApps.value = apps
             repository.seedInitialAppsIfEmpty(apps)
-            if (appLoader.lastLoadSummary.isNotBlank()) showMessage(appLoader.lastLoadSummary)
+            if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
             refreshPermissions()
             refreshWeather()
             applyWallpaperColorsIfEnabled()
         }
     }
 
+    fun startSystemMonitoring() {
+        liveSystemMonitor.start()
+    }
+
+    fun stopSystemMonitoring() {
+        liveSystemMonitor.stop()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        liveSystemMonitor.stop()
         appLoader.unregisterPackageCallback(packageCallback)
         stopwatchJob?.cancel()
+        contactSearchJob?.cancel()
     }
 
     fun reloadApps() {
@@ -255,13 +321,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
             val raw = appLoader.loadInstalledApps(includeUsage = true)
             _allApps.value = applyIconPackIfSelected(raw, settings.value.selectedIconPackPackage)
-            if (appLoader.lastLoadSummary.isNotBlank()) showMessage(appLoader.lastLoadSummary)
-            _batteryInfo.value = SystemControlHelper.getBatteryInfo(context)
+            if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
+            liveSystemMonitor.refreshAll()
         }
     }
 
     fun refreshBatteryOnly() {
-        _batteryInfo.value = SystemControlHelper.getBatteryInfo(context)
+        liveSystemMonitor.refreshAll()
     }
 
     private suspend fun applyIconPackIfSelected(apps: List<AppInfo>, packPkg: String?): List<AppInfo> {
@@ -281,13 +347,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun setIconPack(packPkg: String?) {
         updateSettings { it.copy(selectedIconPackPackage = packPkg) }
         viewModelScope.launch {
+            PreRenderedIconCache.clear()
             val raw = appLoader.loadInstalledApps(includeUsage = true)
             _allApps.value = applyIconPackIfSelected(raw, packPkg)
-            showMessage(if (packPkg == null) "Default icons restored" else "Icon pack applied")
+            Log.d("LaunchIcons", if (packPkg == null) "Default icons restored" else "Icon pack applied: $packPkg")
         }
     }
 
     fun applyWallpaperColorsIfEnabled(forceEnable: Boolean = false) {
+        if (!forceEnable && settings.value.performanceMode) return
         val enabled = forceEnable || settings.value.wallpaperColorsEnabled
         if (!enabled) return
         val result = WallpaperColorExtractor.extract(context)
@@ -383,11 +451,47 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshPermissions() {
         _permissions.value = PermissionHelper.checkAll(context)
-        _batteryInfo.value = SystemControlHelper.getBatteryInfo(context)
+        liveSystemMonitor.refreshAll()
+    }
+
+    fun runSelfCheck(): List<Pair<String, String>> {
+        liveSystemMonitor.refreshAll()
+        val st = liveSystemMonitor.state.value
+        val perms = PermissionHelper.checkAll(context)
+        val out = mutableListOf<Pair<String, String>>()
+        out.add("LOADED APPS" to "${_allApps.value.size} (${_allApps.value.count { it.isWorkProfile }} work)")
+        out.add("ICON SUMMARY" to appLoader.lastLoadSummary.ifBlank { "Pending" })
+        out.add("BATTERY (LIVE)" to "${st.batteryPct}% · ${if (st.isCharging) "CHARGING" else "DISCHARGING"}")
+        out.add("BLUETOOTH" to when {
+            !st.btPermissionGranted -> "HIDDEN (no BLUETOOTH_CONNECT)"
+            !st.bluetoothEnabled -> "OFF"
+            st.bluetoothConnected -> "ON · CONNECTED"
+            else -> "ON · IDLE"
+        })
+        out.add("WI-FI" to if (st.wifiConnected) "CONNECTED · LVL ${st.wifiSignalLevel}/4" else "DISCONNECTED")
+        out.add("MOBILE / SIM" to when {
+            !st.hasSim -> "NO SIM"
+            st.mobileConnected -> "${st.carrierName ?: "SIM READY"} · ACTIVE"
+            else -> "${st.carrierName ?: "SIM READY"} · IDLE"
+        })
+        out.add("AIRPLANE MODE" to if (st.airplaneModeOn) "ON" else "OFF")
+        out.add("DND" to if (st.dndEnabled) "ACTIVE" else "OFF")
+        out.add("ROTATION LOCK" to if (st.rotationLocked) "LOCKED" else "AUTO-ROTATE")
+        out.add("BATTERY SAVER" to if (st.batterySaverOn) "ON" else "OFF")
+        out.add("TORCH" to if (st.torchOn) "ON" else "OFF")
+        out.add("RINGER" to st.ringerLabel.uppercase())
+        out.add("BRIGHTNESS" to "${(st.brightnessFraction * 100).toInt()}%")
+        out.add("VOLUME" to "${(st.volumeFraction * 100).toInt()}%")
+        out.add("NOTIF LISTENER" to if (LaunchNotificationListenerService.isConnected.value) "CONNECTED (${notificationsList.value.size})" else "DISCONNECTED")
+        perms.forEach { p ->
+            out.add("PERM: ${p.kind.title.uppercase()}" to if (p.granted) "GRANTED" else "MISSING")
+        }
+        Log.d("LaunchSelfCheck", out.joinToString(" | ") { "${it.first}=${it.second}" })
+        return out
     }
 
     fun showMessage(message: String) {
-        _toastMessage.value = message
+        Log.d("LaunchMsg", message)
     }
 
     fun clearMessage() {
@@ -493,32 +597,177 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun addAppToHome(app: AppInfo) {
+    fun startDrawerDrag(app: AppInfo) {
+        _drawerDragApp.value = app
+        _activeOverlay.value = ActiveOverlay.NONE
+        _isEditMode.value = true
+    }
+
+    fun cancelDrawerDrag() {
+        _drawerDragApp.value = null
+    }
+
+    private fun normalizeAppKeyMatch(existingKey: String?, app: AppInfo): Boolean {
+        if (existingKey.isNullOrBlank()) return false
+        return existingKey == app.key || existingKey == "${app.packageName}|${app.userSerial}"
+    }
+
+    fun dropExternalAppAt(
+        app: AppInfo,
+        page: Int,
+        row: Int,
+        col: Int,
+        isDock: Boolean = false,
+        dockSlot: Int = -1
+    ) {
         viewModelScope.launch {
-            val s = settings.value
-            val page = _currentPage.value
-            val occupied = homeItems.value.filter { !it.isDock && it.page == page }
-                .map { it.row to it.col }.toMutableSet()
-            widgets.value.filter { it.page == page }.forEach { w ->
-                for (r in w.row until w.row + w.rowSpan) {
-                    for (c in w.col until w.col + w.colSpan) occupied.add(r to c)
-                }
-            }
-            var placed = false
-            for (r in 0 until s.gridRows) {
-                for (c in 0 until s.gridColumns) {
-                    if ((r to c) !in occupied) {
-                        repository.addAppToHome(app.key, page, r, c)
-                        placed = true
-                        break
+            runCatching {
+                val safePage = page.coerceIn(0, (settings.value.pageCount - 1).coerceAtLeast(0))
+                if (isDock) {
+                    val slot = dockSlot.coerceIn(0, 3)
+                    val occupant = homeItems.value.firstOrNull { it.isDock && it.dockSlot == slot }
+                    val existingElsewhere = homeItems.value.firstOrNull { it.isDock && normalizeAppKeyMatch(it.appKey, app) }
+                    if (existingElsewhere != null && existingElsewhere.id != occupant?.id) {
+                        repository.moveHomeItem(existingElsewhere.id, 0, 0, slot, true, slot)
+                        Log.d("LaunchHome", "DROP_DOCK MOVE key=${app.key} slot=$slot")
+                        showMessage("Added to Dock")
+                    } else {
+                        if (occupant != null) repository.removeHomeItem(occupant.id)
+                        repository.addAppToHome(app.key, 0, 0, slot, isDock = true, dockSlot = slot)
+                        Log.d("LaunchHome", "DROP_DOCK OK key=${app.key} slot=$slot replaced=${occupant != null}")
+                        showMessage(if (occupant != null) "Replaced Dock item" else "Added to Dock")
+                    }
+                } else {
+                    val occupant = homeItems.value.firstOrNull {
+                        !it.isDock && it.page == safePage && it.row == row && it.col == col
+                    }
+                    when {
+                        occupant != null && occupant.itemType == "APP" && occupant.appKey != null && !normalizeAppKeyMatch(occupant.appKey, app) -> {
+                            repository.createFolder(
+                                name = "Folder",
+                                appKeys = listOf(occupant.appKey, app.key),
+                                page = safePage,
+                                row = row,
+                                col = col
+                            )
+                            repository.removeHomeItem(occupant.id)
+                            Log.d("LaunchHome", "DROP_HOME FOLDER key=${app.key} with=${occupant.appKey} page=$safePage r=$row c=$col")
+                            showMessage("Folder created")
+                        }
+                        occupant != null && occupant.itemType == "FOLDER" && occupant.folderId != null -> {
+                            val folder = folders.value.firstOrNull { it.id == occupant.folderId }
+                            if (folder != null) {
+                                val keys = folder.appKeysCsv.split(",").filter { it.isNotBlank() } + app.key
+                                repository.updateFolderApps(folder.id, keys.distinct())
+                                Log.d("LaunchHome", "DROP_HOME ADDED_TO_FOLDER key=${app.key} folder=${folder.name}")
+                                showMessage("Added to ${folder.name}")
+                            }
+                        }
+                        else -> {
+                            if (occupant != null) {
+                                addAppToHome(app)
+                            } else {
+                                repository.addAppToHome(app.key, safePage, row, col)
+                                Log.d("LaunchHome", "DROP_HOME OK key=${app.key} page=$safePage r=$row c=$col")
+                                showMessage("Added to Home")
+                            }
+                        }
                     }
                 }
-                if (placed) break
+            }.onFailure { err ->
+                Log.e("LaunchHome", "DROP_FAIL key=${app.key} reason=${err.message}", err)
+                showMessage("Could not add ${app.label}")
             }
-            if (!placed) {
-                repository.addAppToHome(app.key, page, s.gridRows - 1, s.gridColumns - 1)
+            _drawerDragApp.value = null
+            _isEditMode.value = false
+        }
+    }
+
+    fun addAppToDock(app: AppInfo) {
+        viewModelScope.launch {
+            runCatching {
+                val dockItems = homeItems.value.filter { it.isDock }
+                if (dockItems.any { normalizeAppKeyMatch(it.appKey, app) }) {
+                    Log.d("LaunchHome", "ADD_DOCK SKIP key=${app.key} reason=already_in_dock")
+                    showMessage("${app.label} is already in Dock")
+                    return@launch
+                }
+                val usedSlots = dockItems.map { it.dockSlot }.toSet()
+                val freeSlot = (0 until 4).firstOrNull { it !in usedSlots }
+                if (freeSlot != null) {
+                    repository.addAppToHome(app.key, 0, 0, freeSlot, isDock = true, dockSlot = freeSlot)
+                    Log.d("LaunchHome", "ADD_DOCK OK key=${app.key} slot=$freeSlot")
+                    showMessage("Added to Dock")
+                } else {
+                    val victim = dockItems.maxByOrNull { it.dockSlot }
+                    val targetSlot = victim?.dockSlot?.coerceIn(0, 3) ?: 3
+                    if (victim != null) repository.removeHomeItem(victim.id)
+                    repository.addAppToHome(app.key, 0, 0, targetSlot, isDock = true, dockSlot = targetSlot)
+                    Log.d("LaunchHome", "ADD_DOCK REPLACE key=${app.key} slot=$targetSlot replaced=${victim?.appKey}")
+                    showMessage("Replaced Dock item")
+                }
+            }.onFailure { err ->
+                Log.e("LaunchHome", "ADD_DOCK FAIL key=${app.key} reason=${err.message}", err)
+                showMessage("Could not add to Dock")
             }
-            showMessage("${app.label} added to Home")
+        }
+    }
+
+    fun addAppToHome(app: AppInfo) {
+        viewModelScope.launch {
+            runCatching {
+                val s = settings.value
+                val currentItems = homeItems.value
+                if (currentItems.any { !it.isDock && normalizeAppKeyMatch(it.appKey, app) }) {
+                    Log.d("LaunchHome", "ADD_HOME SKIP key=${app.key} reason=already_on_home")
+                    showMessage("${app.label} is already on Home")
+                    return@launch
+                }
+                val cols = s.gridColumns.coerceAtLeast(1)
+                val targetPage = _currentPage.value.coerceIn(0, (s.pageCount - 1).coerceAtLeast(0))
+
+                fun visibleRowsForPage(p: Int): Int {
+                    val hasWidgets = widgets.value.any { it.page == p }
+                    return if (!hasWidgets) s.gridRows else 2.coerceAtLeast(s.gridRows - 3)
+                }
+
+                fun firstFreeCellOn(p: Int): Pair<Int, Int>? {
+                    val rows = visibleRowsForPage(p)
+                    val occupied = currentItems
+                        .filter { !it.isDock && it.page == p }
+                        .map { it.row to it.col }
+                        .toSet()
+                    for (r in 0 until rows) {
+                        for (c in 0 until cols) {
+                            if ((r to c) !in occupied) return r to c
+                        }
+                    }
+                    return null
+                }
+
+                val cellOnCurrent = firstFreeCellOn(targetPage)
+                if (cellOnCurrent != null) {
+                    val (r, c) = cellOnCurrent
+                    repository.addAppToHome(app.key, targetPage, r, c)
+                    Log.d("LaunchHome", "ADD_HOME OK key=${app.key} page=$targetPage r=$r c=$c")
+                    showMessage("Added to Home")
+                } else {
+                    val newPageIdx = s.pageCount.coerceAtLeast(1)
+                    if (newPageIdx < 10) {
+                        settingsStore.update { it.copy(pageCount = newPageIdx + 1) }
+                        repository.addAppToHome(app.key, newPageIdx, 0, 0)
+                        _currentPage.value = newPageIdx
+                        Log.d("LaunchHome", "ADD_HOME NEW_PAGE key=${app.key} page=$newPageIdx r=0 c=0")
+                        showMessage("Added to Home (new page)")
+                    } else {
+                        Log.w("LaunchHome", "ADD_HOME FAIL key=${app.key} reason=max_pages_full")
+                        showMessage("Home screen is full")
+                    }
+                }
+            }.onFailure { err ->
+                Log.e("LaunchHome", "ADD_HOME FAIL key=${app.key} reason=${err.message}", err)
+                showMessage("Could not add ${app.label}")
+            }
         }
     }
 
@@ -633,7 +882,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun addPage() {
-        updateSettings { it.copy(pageCount = (it.pageCount + 1).coerceAtMost(6)) }
+        updateSettings { it.copy(pageCount = (it.pageCount + 1).coerceAtMost(10)) }
     }
 
     fun removeLastPage() {
@@ -727,10 +976,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleTorch() {
-        val next = !_torchOn.value
+        val next = !liveSystemMonitor.state.value.torchOn
         val ok = SystemControlHelper.setTorch(context, next)
         if (ok) _torchOn.value = next
-        else showMessage("Flashlight unavailable")
+        else Log.d("LaunchControl", "Flashlight unavailable")
     }
 
     fun addTodo(text: String) {
@@ -759,7 +1008,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             stopwatchJob = viewModelScope.launch {
                 while (_stopwatchRunning.value) {
                     _stopwatchElapsedMs.value = System.currentTimeMillis() - startAt
-                    delay(50)
+                    delay(1000L)
                 }
             }
         }

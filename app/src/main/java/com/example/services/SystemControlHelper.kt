@@ -88,6 +88,19 @@ object SystemControlHelper {
         }.getOrDefault(true)
     }
 
+    fun isAirplaneModeOn(context: Context): Boolean {
+        return runCatching {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+        }.getOrDefault(false)
+    }
+
+    fun isBatterySaverOn(context: Context): Boolean {
+        return runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isPowerSaveMode == true
+        }.getOrDefault(false)
+    }
+
     fun toggleRotationLock(context: Context): Boolean {
         if (!PermissionHelper.hasWriteSettings(context)) {
             PermissionHelper.openPermissionSettings(context, com.example.data.PermissionKind.WRITE_SETTINGS)
@@ -101,23 +114,30 @@ object SystemControlHelper {
     }
 
     fun getBatteryInfo(context: Context): Pair<Int, Boolean> {
-        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val scale = (intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100).coerceAtLeast(1)
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val pct = if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else 0
+        val pct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else 0
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
         return pct to charging
     }
 
+    fun getRingerMode(context: Context): Int {
+        return runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.ringerMode
+        }.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
+    }
+
     fun isRingerMuted(context: Context): Boolean {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        return am.ringerMode != AudioManager.RINGER_MODE_NORMAL
+        return getRingerMode(context) != AudioManager.RINGER_MODE_NORMAL
     }
 
     fun getRingerLabel(context: Context): String {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        return when (am.ringerMode) {
+        return when (getRingerMode(context)) {
             AudioManager.RINGER_MODE_SILENT -> "Silent"
             AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
             else -> "Ring"
@@ -152,6 +172,44 @@ object SystemControlHelper {
             "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             "battery_saver" -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
             "hyperos_autostart" -> Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT)
+            "hyperos_popup" -> {
+                val candidates = listOf(
+                    Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                        setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                        putExtra("extra_pkgname", context.packageName)
+                    },
+                    Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                        putExtra("extra_pkgname", context.packageName)
+                    },
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                    }
+                )
+                for (c in candidates) {
+                    val ok = runCatching {
+                        context.startActivity(c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    }.getOrDefault(false)
+                    if (ok) return
+                }
+                return
+            }
+            "battery_unrestricted" -> {
+                val candidates = listOf(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                    },
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                )
+                for (c in candidates) {
+                    val ok = runCatching {
+                        context.startActivity(c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    }.getOrDefault(false)
+                    if (ok) return
+                }
+                return
+            }
             "system_navigation" -> {
                 val candidates = listOf(
                     Intent("com.android.settings.SEARCH_RESULT_TRAMPOLINE").putExtra("query", "navigation"),

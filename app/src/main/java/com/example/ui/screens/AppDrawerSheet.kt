@@ -12,7 +12,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -122,6 +128,7 @@ fun AppDrawerSheet(
     onSearchChange: (String) -> Unit,
     onLaunchApp: (AppInfo) -> Unit,
     onLongPressApp: (AppInfo) -> Unit,
+    onStartDragApp: (AppInfo, Offset) -> Unit = { _, _ -> },
     onToggleLayout: (DrawerLayout) -> Unit,
     onToggleSort: (DrawerSort) -> Unit,
     onRequestHiddenUnlock: () -> Unit,
@@ -134,33 +141,16 @@ fun AppDrawerSheet(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    val hasContactsPerm = remember(searchQuery) { PermissionHelper.hasContacts(context) }
+    var hasContactsPerm by remember { mutableStateOf(PermissionHelper.hasContacts(context)) }
     val contactsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasContactsPerm = granted
         if (granted && searchQuery.isNotBlank()) onSearchChange(searchQuery)
     }
 
-    val filteredApps = remember(allApps, hiddenAppKeys, searchQuery, settings.drawerSort, showHiddenMode) {
-        val base = if (showHiddenMode) {
-            allApps.filter { it.key in hiddenAppKeys }
-        } else {
-            allApps.filter { it.key !in hiddenAppKeys }
-        }
-        val q = searchQuery.trim().lowercase()
-        val matching = if (q.isEmpty()) base else base.filter {
-            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
-        }
-        when (settings.drawerSort) {
-            DrawerSort.NAME -> matching.sortedBy { it.label.lowercase() }
-            DrawerSort.USAGE -> matching.sortedWith(
-                compareByDescending<AppInfo> { it.usageTimeMs }.thenBy { it.label.lowercase() }
-            )
-            DrawerSort.INSTALL_DATE -> matching.sortedWith(
-                compareByDescending<AppInfo> { it.installTimeMs }.thenBy { it.label.lowercase() }
-            )
-        }
-    }
+    // Receive pre-filtered & pre-sorted list directly from ViewModel (computed on Dispatchers.Default)
+    val filteredApps = allApps
 
     val letterIndexMap = remember(filteredApps) {
         val map = mutableMapOf<String, Int>()
@@ -175,12 +165,16 @@ fun AppDrawerSheet(
     var activeScrubLetter by remember { mutableStateOf<String?>(null) }
     var railHeightPx by remember { mutableStateOf(1) }
 
-    val drawerBg = when (settings.drawerBackgroundStyle) {
+    val drawerBg = if (settings.performanceMode || settings.drawerBackgroundStyle == DrawerBackgroundStyle.SOLID) {
+        palette.background
+    } else when (settings.drawerBackgroundStyle) {
         DrawerBackgroundStyle.SOLID -> palette.background
         DrawerBackgroundStyle.BLUR -> palette.background.copy(alpha = 0.96f)
-        DrawerBackgroundStyle.TRANSPARENT -> palette.background.copy(alpha = 0.90f)
+        DrawerBackgroundStyle.TRANSPARENT -> palette.background.copy(alpha = 0.92f)
     }
-    val badgeColor = settings.notificationBadgeColorHex?.let { androidx.compose.ui.graphics.Color(it) } ?: palette.badgeDefault
+    val badgeColor = remember(settings.notificationBadgeColorHex, palette.badgeDefault) {
+        settings.notificationBadgeColorHex?.let { androidx.compose.ui.graphics.Color(it) } ?: palette.badgeDefault
+    }
     val searchAtBottom = settings.searchBarPosition == SearchBarPosition.BOTTOM
     val railOnLeft = settings.drawerRailSide == DrawerRailSide.LEFT
 
@@ -510,18 +504,60 @@ fun AppDrawerSheet(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier.fillMaxSize().testTag("drawer_grid")
                     ) {
-                        items(filteredApps, key = { it.key }) { app ->
+                        items(
+                            items = filteredApps,
+                            key = { it.key },
+                            contentType = { "app_grid" }
+                        ) { app ->
+                            var itemRootPos by remember { mutableStateOf(Offset.Zero) }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
+                                    .onGloballyPositioned { itemRootPos = it.positionInRoot() }
+                                    .height(if (settings.iconSizeDp >= 56) 92.dp else 84.dp)
                                     .clip(RoundedCornerShape(18.dp))
-                                    .combinedClickable(
-                                        onClick = { onLaunchApp(app) },
-                                        onLongClick = {
-                                            if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onLongPressApp(app)
+                                    .pointerInput(app.key, settings.hapticFeedback) {
+                                        val touchSlop = viewConfiguration.touchSlop
+                                        val longPressMs = viewConfiguration.longPressTimeoutMillis
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            var movedBeforeLp = false
+                                            var released = false
+                                            val lpReached = withTimeoutOrNull(longPressMs) {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent()
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                                                    if (!ch.pressed) {
+                                                        released = true
+                                                        return@withTimeoutOrNull false
+                                                    }
+                                                    if ((ch.position - down.position).getDistance() > touchSlop) {
+                                                        movedBeforeLp = true
+                                                        return@withTimeoutOrNull false
+                                                    }
+                                                }
+                                                false
+                                            } == null
+                                            if (released && !movedBeforeLp) {
+                                                onLaunchApp(app)
+                                            } else if (lpReached) {
+                                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                while (true) {
+                                                    val ev = awaitPointerEvent()
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!ch.pressed) {
+                                                        onLongPressApp(app)
+                                                        break
+                                                    }
+                                                    if ((ch.position - down.position).getDistance() > touchSlop) {
+                                                        ch.consume()
+                                                        onStartDragApp(app, itemRootPos + ch.position)
+                                                        break
+                                                    }
+                                                }
+                                            }
                                         }
-                                    )
+                                    }
                                     .padding(vertical = 4.dp)
                             ) {
                                 LaunchAppIcon(
@@ -563,19 +599,60 @@ fun AppDrawerSheet(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxSize().testTag("drawer_list")
                     ) {
-                        items(filteredApps, key = { it.key }) { app ->
+                        items(
+                            items = filteredApps,
+                            key = { it.key },
+                            contentType = { "app_list" }
+                        ) { app ->
+                            var itemRootPos by remember { mutableStateOf(Offset.Zero) }
                             Row(
                                 modifier = Modifier
+                                    .onGloballyPositioned { itemRootPos = it.positionInRoot() }
                                     .fillMaxWidth()
                                     .height(60.dp)
                                     .clip(RoundedCornerShape(18.dp))
-                                    .combinedClickable(
-                                        onClick = { onLaunchApp(app) },
-                                        onLongClick = {
-                                            if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onLongPressApp(app)
+                                    .pointerInput(app.key, settings.hapticFeedback) {
+                                        val touchSlop = viewConfiguration.touchSlop
+                                        val longPressMs = viewConfiguration.longPressTimeoutMillis
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            var movedBeforeLp = false
+                                            var released = false
+                                            val lpReached = withTimeoutOrNull(longPressMs) {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent()
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                                                    if (!ch.pressed) {
+                                                        released = true
+                                                        return@withTimeoutOrNull false
+                                                    }
+                                                    if ((ch.position - down.position).getDistance() > touchSlop) {
+                                                        movedBeforeLp = true
+                                                        return@withTimeoutOrNull false
+                                                    }
+                                                }
+                                                false
+                                            } == null
+                                            if (released && !movedBeforeLp) {
+                                                onLaunchApp(app)
+                                            } else if (lpReached) {
+                                                if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                while (true) {
+                                                    val ev = awaitPointerEvent()
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!ch.pressed) {
+                                                        onLongPressApp(app)
+                                                        break
+                                                    }
+                                                    if ((ch.position - down.position).getDistance() > touchSlop) {
+                                                        ch.consume()
+                                                        onStartDragApp(app, itemRootPos + ch.position)
+                                                        break
+                                                    }
+                                                }
+                                            }
                                         }
-                                    )
+                                    }
                                     .padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {

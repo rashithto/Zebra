@@ -1,19 +1,35 @@
 package com.example.services
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Minimal privacy-safe AccessibilityService strictly for optional double-tap Lock Screen global action. */
+/**
+ * Minimal privacy-safe AccessibilityService for optional double-tap Lock Screen,
+ * built-in Back/Home/Recents edge gestures, and reliable TYPE_ACCESSIBILITY_OVERLAY
+ * presentation on HyperOS. Never reads screen content or user input.
+ */
 class LaunchAccessibilityService : AccessibilityService() {
+
+    private var navGestureController: NavGestureOverlayController? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         _isConnected.value = true
+        navGestureController = NavGestureOverlayController(this).also { it.start() }
+        runCatching { ControlPanelOverlayManager.onAccessibilityStateChanged(this, true) }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        navGestureController?.onConfigurationChanged()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -26,9 +42,12 @@ class LaunchAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        navGestureController?.stop()
+        navGestureController = null
         if (instance === this) {
             instance = null
             _isConnected.value = false
+            runCatching { ControlPanelOverlayManager.onAccessibilityStateChanged(this, false) }
         }
     }
 
@@ -40,6 +59,11 @@ class LaunchAccessibilityService : AccessibilityService() {
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
         fun isAvailable(): Boolean = instance != null
+
+        fun getOverlayContext(): Context? = instance
+
+        fun getOverlayWindowManager(): WindowManager? =
+            instance?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
 
         fun lockScreen(): Boolean {
             val svc = instance ?: return false

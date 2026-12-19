@@ -137,6 +137,7 @@ class SettingsStore(private val context: Context) {
             put("twoFingerSwipeDownPanel", s.twoFingerSwipeDownPanel)
             put("controlPanelHintDismissed", s.controlPanelHintDismissed)
             put("debugGestureToasts", s.debugGestureToasts)
+            put("developerSectionUnlocked", s.developerSectionUnlocked)
             put("gestureSensitivity", s.gestureSensitivity.toDouble())
             put("gestureMapJson", s.gestureMapJson)
             put("dynamicIslandJson", s.dynamicIslandJson)
@@ -149,11 +150,39 @@ class SettingsStore(private val context: Context) {
             put("panelTileCornerDp", s.panelTileCornerDp)
             put("panelTileSpacingDp", s.panelTileSpacingDp)
             put("panelLayoutJson", s.panelLayoutJson)
+            put("overlayPanelEnabled", s.overlayPanelEnabled)
+            put("overlayEdgeStripEnabled", s.overlayEdgeStripEnabled)
+            put("overlayEdgeStripWidth", s.overlayEdgeStripWidth.name)
+            put("overlayEdgeStripHeightDp", s.overlayEdgeStripHeightDp)
+            put("overlayEdgeStripOffsetYDp", s.overlayEdgeStripOffsetYDp)
+            put("overlayEdgeStripSensitivity", s.overlayEdgeStripSensitivity.toDouble())
+            put("overlayEdgeStripDoubleTap", s.overlayEdgeStripDoubleTap)
+            put("overlayEdgeStripTwoFingerSwipe", s.overlayEdgeStripTwoFingerSwipe)
+            put("overlayFloatingHandleEnabled", s.overlayFloatingHandleEnabled)
+            put("overlayFloatingHandleAutoHide", s.overlayFloatingHandleAutoHide)
+            put("overlayFloatingHandleOffsetXDp", s.overlayFloatingHandleOffsetXDp)
+            put("overlayFloatingHandleOffsetYDp", s.overlayFloatingHandleOffsetYDp)
+            put("overlayHideInFullscreen", s.overlayHideInFullscreen)
+            put("overlayHideWhenKeyboardOpen", s.overlayHideWhenKeyboardOpen)
+            put("overlayPillTriggerEnabled", s.overlayPillTriggerEnabled)
+            put("overlayHapticOnOpen", s.overlayHapticOnOpen)
+            put("navGesturesEnabled", s.navGesturesEnabled)
+            put("navGestureLeftBack", s.navGestureLeftBack)
+            put("navGestureRightBack", s.navGestureRightBack)
+            put("navGestureBottomHome", s.navGestureBottomHome)
+            put("navGestureBottomRecents", s.navGestureBottomRecents)
+            put("navGestureSideWidthDp", s.navGestureSideWidthDp)
+            put("navGestureBottomHeightDp", s.navGestureBottomHeightDp)
+            put("navGestureSensitivity", s.navGestureSensitivity.toDouble())
+            put("navGestureHideInLandscape", s.navGestureHideInLandscape)
+            put("navGestureHideWhenKeyboardOpen", s.navGestureHideWhenKeyboardOpen)
             put("hapticFeedback", s.hapticFeedback)
             put("hapticStrength", s.hapticStrength.name)
             put("animationSpeed", s.animationSpeed.toDouble())
             put("animationBounciness", s.animationBounciness.toDouble())
             put("reduceMotion", s.reduceMotion)
+            put("performanceMode", s.performanceMode)
+            put("showFrameTimeOverlay", s.showFrameTimeOverlay)
             put("wallDotSpacing", s.wallDotSpacing)
             put("wallDotSize", s.wallDotSize.toDouble())
             put("wallHalftoneStrength", s.wallHalftoneStrength.toDouble())
@@ -203,7 +232,7 @@ class SettingsStore(private val context: Context) {
                     fontScale = enumOr(o.optString("fontScale"), FontScaleChoice.NORMAL),
                     gridColumns = o.optInt("gridColumns", 4).coerceIn(3, 8),
                     gridRows = o.optInt("gridRows", 6).coerceIn(4, 8),
-                    pageCount = o.optInt("pageCount", 2).coerceIn(1, 6),
+                    pageCount = o.optInt("pageCount", 2).coerceIn(1, 10),
                     dockAppCount = o.optInt("dockAppCount", 4).coerceIn(3, 6),
                     dockStyle = enumOr(o.optString("dockStyle"), DockStyle.FLOATING),
                     pageIndicatorStyle = enumOr(o.optString("pageIndicatorStyle"), PageIndicatorStyle.DOTS),
@@ -233,7 +262,8 @@ class SettingsStore(private val context: Context) {
                     doubleTapControlPanel = o.optBoolean("doubleTapControlPanel", false),
                     twoFingerSwipeDownPanel = o.optBoolean("twoFingerSwipeDownPanel", true),
                     controlPanelHintDismissed = o.optBoolean("controlPanelHintDismissed", false),
-                    debugGestureToasts = o.optBoolean("debugGestureToasts", true),
+                    debugGestureToasts = o.optBoolean("debugGestureToasts", false),
+                    developerSectionUnlocked = o.optBoolean("developerSectionUnlocked", false),
                     gestureSensitivity = o.optDouble("gestureSensitivity", 0.5).toFloat().coerceIn(0.15f, 1.0f),
                     gestureMapJson = o.optString("gestureMapJson", serializeGestureMap(defaultGestureMap())),
                     dynamicIslandJson = o.optString("dynamicIslandJson", ""),
@@ -246,11 +276,39 @@ class SettingsStore(private val context: Context) {
                     panelTileCornerDp = o.optInt("panelTileCornerDp", 24).coerceIn(8, 38),
                     panelTileSpacingDp = o.optInt("panelTileSpacingDp", 12).coerceIn(4, 20),
                     panelLayoutJson = o.optString("panelLayoutJson", ""),
+                    overlayPanelEnabled = o.optBoolean("overlayPanelEnabled", false),
+                    overlayEdgeStripEnabled = o.optBoolean("overlayEdgeStripEnabled", true),
+                    overlayEdgeStripWidth = enumOr(o.optString("overlayEdgeStripWidth"), EdgeStripWidth.FULL),
+                    overlayEdgeStripHeightDp = o.optInt("overlayEdgeStripHeightDp", 24).coerceIn(12, 48),
+                    overlayEdgeStripOffsetYDp = o.optInt("overlayEdgeStripOffsetYDp", 0).coerceIn(0, 200),
+                    overlayEdgeStripSensitivity = o.optDouble("overlayEdgeStripSensitivity", 0.5).toFloat().coerceIn(0.15f, 1.0f),
+                    overlayEdgeStripDoubleTap = o.optBoolean("overlayEdgeStripDoubleTap", false),
+                    overlayEdgeStripTwoFingerSwipe = o.optBoolean("overlayEdgeStripTwoFingerSwipe", false),
+                    overlayFloatingHandleEnabled = o.optBoolean("overlayFloatingHandleEnabled", false),
+                    overlayFloatingHandleAutoHide = o.optBoolean("overlayFloatingHandleAutoHide", true),
+                    overlayFloatingHandleOffsetXDp = o.optInt("overlayFloatingHandleOffsetXDp", 0).coerceIn(-180, 180),
+                    overlayFloatingHandleOffsetYDp = o.optInt("overlayFloatingHandleOffsetYDp", 8).coerceIn(0, 240),
+                    overlayHideInFullscreen = o.optBoolean("overlayHideInFullscreen", true),
+                    overlayHideWhenKeyboardOpen = o.optBoolean("overlayHideWhenKeyboardOpen", true),
+                    overlayPillTriggerEnabled = o.optBoolean("overlayPillTriggerEnabled", true),
+                    overlayHapticOnOpen = o.optBoolean("overlayHapticOnOpen", true),
+                    navGesturesEnabled = o.optBoolean("navGesturesEnabled", false),
+                    navGestureLeftBack = o.optBoolean("navGestureLeftBack", true),
+                    navGestureRightBack = o.optBoolean("navGestureRightBack", true),
+                    navGestureBottomHome = o.optBoolean("navGestureBottomHome", true),
+                    navGestureBottomRecents = o.optBoolean("navGestureBottomRecents", true),
+                    navGestureSideWidthDp = o.optInt("navGestureSideWidthDp", 22).coerceIn(12, 48),
+                    navGestureBottomHeightDp = o.optInt("navGestureBottomHeightDp", 22).coerceIn(12, 48),
+                    navGestureSensitivity = o.optDouble("navGestureSensitivity", 0.5).toFloat().coerceIn(0.15f, 1.0f),
+                    navGestureHideInLandscape = o.optBoolean("navGestureHideInLandscape", true),
+                    navGestureHideWhenKeyboardOpen = o.optBoolean("navGestureHideWhenKeyboardOpen", true),
                     hapticFeedback = o.optBoolean("hapticFeedback", true),
                     hapticStrength = enumOr(o.optString("hapticStrength"), HapticStrength.LIGHT),
                     animationSpeed = o.optDouble("animationSpeed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
                     animationBounciness = o.optDouble("animationBounciness", 0.5).toFloat().coerceIn(0f, 1f),
                     reduceMotion = o.optBoolean("reduceMotion", false),
+                    performanceMode = o.optBoolean("performanceMode", false),
+                    showFrameTimeOverlay = o.optBoolean("showFrameTimeOverlay", false),
                     wallDotSpacing = o.optInt("wallDotSpacing", 24).coerceIn(10, 48),
                     wallDotSize = o.optDouble("wallDotSize", 2.5).toFloat().coerceIn(1f, 8f),
                     wallHalftoneStrength = o.optDouble("wallHalftoneStrength", 0.5).toFloat().coerceIn(0.1f, 1f),

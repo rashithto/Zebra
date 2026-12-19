@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.data.BatteryVisualStyle
 import com.example.data.BuiltInWidgetType
 import com.example.data.CalendarVisualStyle
@@ -239,10 +240,19 @@ fun WidgetContainerCard(
         else -> style.cornerRadiusDp.coerceAtLeast(24).dp
     }
 
-    val minHeight = when (widget.rowSpan) {
-        1 -> 92.dp
-        2 -> 166.dp
-        3 -> 228.dp
+    val isWeather = widget.isBuiltIn && widget.builtInType == BuiltInWidgetType.WEATHER.name
+    val isClock = widget.isBuiltIn && (
+        widget.builtInType == BuiltInWidgetType.CLOCK.name ||
+            widget.builtInType == BuiltInWidgetType.ANALOG_CLOCK.name ||
+            widget.builtInType == BuiltInWidgetType.CALM_CLOCK.name ||
+            widget.builtInType == BuiltInWidgetType.OUTLINE_CLOCK.name
+        )
+    val minHeight = when {
+        isWeather && widget.rowSpan == 1 && style.weatherShowForecast -> 122.dp
+        isClock && widget.rowSpan == 2 -> 132.dp
+        widget.rowSpan == 1 -> 98.dp
+        widget.rowSpan == 2 -> 162.dp
+        widget.rowSpan == 3 -> 228.dp
         else -> 284.dp
     }
 
@@ -381,6 +391,21 @@ fun WidgetContainerCard(
 }
 
 @Composable
+private fun rememberVisibleNowMillis(tickMs: Long = 1000L): Long {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner, tickMs) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(tickMs.coerceAtLeast(1000L))
+            }
+        }
+    }
+    return now
+}
+
+@Composable
 private fun DotClockWidget(
     style: WidgetStyleConfig,
     fg: Color,
@@ -389,22 +414,22 @@ private fun DotClockWidget(
     batteryInfo: Pair<Int, Boolean> = 0 to false
 ) {
     val palette = LaunchTokens.palette
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(style.clockShowSeconds) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(1000L)
+    val now = rememberVisibleNowMillis(1000L)
+    val date = remember(now / 1000L) { Date(now) }
+    val pattern = remember(style.clockUse24h, style.clockShowSeconds) {
+        buildString {
+            append(if (style.clockUse24h) "HH:mm" else "hh:mm")
+            if (style.clockShowSeconds) append(":ss")
         }
     }
-    val date = remember(now / 1000L) { Date(now) }
-    val pattern = buildString {
-        append(if (style.clockUse24h) "HH:mm" else "hh:mm")
-        if (style.clockShowSeconds) append(":ss")
-    }
-    val timeStr = SimpleDateFormat(pattern, Locale.getDefault()).format(date)
-    val amPm = SimpleDateFormat("a", Locale.getDefault()).format(date).uppercase()
-    val weekdayStr = SimpleDateFormat("EEE", Locale.getDefault()).format(date).uppercase()
-    val dateStr = SimpleDateFormat("dd MMM", Locale.getDefault()).format(date).uppercase()
+    val timeFmt = remember(pattern) { SimpleDateFormat(pattern, Locale.getDefault()) }
+    val amPmFmt = remember { SimpleDateFormat("a", Locale.getDefault()) }
+    val weekdayFmt = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
+    val dateFmt = remember { SimpleDateFormat("dd MMM", Locale.getDefault()) }
+    val timeStr = remember(date, timeFmt) { timeFmt.format(date) }
+    val amPm = remember(date, amPmFmt) { amPmFmt.format(date).uppercase() }
+    val weekdayStr = remember(date, weekdayFmt) { weekdayFmt.format(date).uppercase() }
+    val dateStr = remember(date, dateFmt) { dateFmt.format(date).uppercase() }
     val secBlink = (now / 1000L) % 2L == 0L
     val dualStr = remember(now / 60_000L, style.clockDualZone, style.clockUse24h) {
         if (style.clockDualZone.isBlank()) null
@@ -416,7 +441,7 @@ private fun DotClockWidget(
         }.getOrNull()
     }
 
-    Box(modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
+    Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
         if (style.bgStyle != WidgetBgStyle.TRANSPARENT) {
             DotGridBackground(modifier = Modifier.matchParentSize(), dotColor = palette.dotSubtle.copy(alpha = 0.4f))
         }
@@ -641,10 +666,14 @@ private fun MicroDotPill(text: String, fg: Color, dotColor: Color) {
 @Composable
 private fun DateWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
     val palette = LaunchTokens.palette
-    val now = remember { Date() }
-    val dayNum = SimpleDateFormat("d", Locale.getDefault()).format(now)
-    val weekday = SimpleDateFormat("EEE", Locale.getDefault()).format(now)
-    val month = SimpleDateFormat("MMMM", Locale.getDefault()).format(now)
+    val nowMillis = rememberVisibleNowMillis(60_000L)
+    val now = remember(nowMillis / 60_000L) { Date(nowMillis) }
+    val dayFmt = remember { SimpleDateFormat("d", Locale.getDefault()) }
+    val weekdayFmt = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
+    val monthFmt = remember { SimpleDateFormat("MMMM", Locale.getDefault()) }
+    val dayNum = remember(now, dayFmt) { dayFmt.format(now) }
+    val weekday = remember(now, weekdayFmt) { weekdayFmt.format(now) }
+    val month = remember(now, monthFmt) { monthFmt.format(now) }
 
     Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
         Text(
@@ -726,8 +755,8 @@ private fun WeatherWidget(
                 ) {
                     weather.forecast.take(5).forEach { f ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(f.dayLabel, style = MaterialTheme.typography.labelSmall, fontSize = 8.sp, color = palette.muted)
-                            Text(fmt(f.highC), fontFamily = SpaceMonoFontFamily, fontSize = 9.sp, color = fg)
+                            Text(f.dayLabel, style = MaterialTheme.typography.labelSmall, fontSize = 8.sp, lineHeight = 10.sp, color = palette.muted, maxLines = 1)
+                            Text(fmt(f.highC), fontFamily = SpaceMonoFontFamily, fontSize = 9.sp, lineHeight = 11.sp, color = fg, maxLines = 1)
                         }
                     }
                 }
@@ -1185,11 +1214,15 @@ private fun CountdownWidget(style: WidgetStyleConfig, fg: Color, accent: Color) 
     var remainingSec by remember { mutableLongStateOf(5 * 60L) }
     var running by remember { mutableStateOf(false) }
 
-    LaunchedEffect(running) {
-        while (running && remainingSec > 0L) {
-            delay(1000L)
-            remainingSec = (remainingSec - 1L).coerceAtLeast(0L)
-            if (remainingSec == 0L) running = false
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, running) {
+        if (!running) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (running && remainingSec > 0L) {
+                delay(1000L)
+                remainingSec = (remainingSec - 1L).coerceAtLeast(0L)
+                if (remainingSec == 0L) running = false
+            }
         }
     }
 
@@ -1328,18 +1361,16 @@ private fun TextStatusWidget(
     accent: Color
 ) {
     val context = LocalContext.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(15_000L)
-        }
-    }
+    val now = rememberVisibleNowMillis(15_000L)
     val date = remember(now / 60_000L) { Date(now) }
-    val dow = SimpleDateFormat("EEE", Locale.getDefault()).format(date).uppercase()
-    val day = SimpleDateFormat("dd", Locale.getDefault()).format(date)
-    val mon = SimpleDateFormat("MMM", Locale.getDefault()).format(date).uppercase()
-    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+    val dowFmt = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
+    val dayFmt = remember { SimpleDateFormat("dd", Locale.getDefault()) }
+    val monFmt = remember { SimpleDateFormat("MMM", Locale.getDefault()) }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dow = remember(date, dowFmt) { dowFmt.format(date).uppercase() }
+    val day = remember(date, dayFmt) { dayFmt.format(date) }
+    val mon = remember(date, monFmt) { monFmt.format(date).uppercase() }
+    val time = remember(date, timeFmt) { timeFmt.format(date) }
     val tempVal = weather.tempC?.let { if (style.weatherUseFahrenheit) "${((it * 9f / 5f) + 32f).roundToInt()}" else "$it" } ?: "--"
     val unit = if (style.weatherUseFahrenheit) "F" else "C"
 
@@ -1463,13 +1494,7 @@ private fun StatusPillOutlined(text: String, fg: Color) {
 /** Round frosted analog clock with thick rounded hands, thin second hand, and accent dot at bottom. */
 @Composable
 private fun AnalogClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color) {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(1000L)
-        }
-    }
+    val now = rememberVisibleNowMillis(1000L)
     val cal = remember(now / 1000L) { Calendar.getInstance().apply { timeInMillis = now } }
     val hr = cal.get(Calendar.HOUR)
     val min = cal.get(Calendar.MINUTE)
@@ -1498,14 +1523,8 @@ private fun AnalogClockWidget(style: WidgetStyleConfig, fg: Color, accent: Color
 /** Calm clock: frosted square with 8 thin radial pulsing lines. */
 @Composable
 private fun CalmRadialClockWidget(fg: Color, accent: Color) {
-    var tick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            tick++
-        }
-    }
-    val activeIdx = (tick % 8L).toInt()
+    val now = rememberVisibleNowMillis(1000L)
+    val activeIdx = ((now / 1000L) % 8L).toInt()
     Box(modifier = Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.size(110.dp)) {
             val cx = size.width / 2f

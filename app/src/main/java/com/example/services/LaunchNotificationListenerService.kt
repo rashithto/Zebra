@@ -1,15 +1,21 @@
 package com.example.services
 
+import android.app.ActivityOptions
 import android.app.Notification
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import com.example.data.MediaTrackState
+import com.example.data.NotificationActionItem
 import com.example.data.NotificationEntry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -118,6 +124,18 @@ class LaunchNotificationListenerService : NotificationListenerService() {
                         val ai = pm.getApplicationInfo(sbn.packageName, 0)
                         pm.getApplicationLabel(ai).toString()
                     }.getOrDefault(sbn.packageName)
+                    val notifActions = sbn.notification.actions
+                        ?.mapIndexedNotNull { idx, act ->
+                            val label = act?.title?.toString()?.trim().orEmpty()
+                            if (label.isEmpty() || act.actionIntent == null) null
+                            else NotificationActionItem(
+                                index = idx,
+                                title = label,
+                                hasRemoteInput = !act.remoteInputs.isNullOrEmpty()
+                            )
+                        }
+                        ?.take(3)
+                        .orEmpty()
                     entries.add(
                         NotificationEntry(
                             key = sbn.key,
@@ -126,7 +144,8 @@ class LaunchNotificationListenerService : NotificationListenerService() {
                             title = title.ifEmpty { appLabel },
                             text = text,
                             postTime = sbn.postTime,
-                            isClearable = sbn.isClearable
+                            isClearable = sbn.isClearable,
+                            actions = notifActions
                         )
                     )
                 }
@@ -216,13 +235,66 @@ class LaunchNotificationListenerService : NotificationListenerService() {
             runCatching { instance?.cancelAllNotifications() }
         }
 
-        fun openNotification(key: String) {
-            val svc = instance ?: return
-            runCatching {
-                val sbn = svc.activeNotifications?.firstOrNull { it.key == key }
-                sbn?.notification?.contentIntent?.send()
-                if (sbn?.isClearable == true) svc.cancelNotification(key)
+        private fun sendPendingIntentWithBgStart(context: Context, pi: PendingIntent): Boolean {
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    pi.send(context, 0, null, null, null, null, opts.toBundle())
+                } else {
+                    pi.send()
+                }
+                true
+            }.onFailure { err ->
+                Log.d("LaunchNotif", "PendingIntent.send failed: ${err.message}")
+            }.getOrDefault(false)
+        }
+
+        fun openNotification(key: String, fallbackContext: Context? = null, fallbackPackage: String? = null) {
+            val svc = instance
+            val ctx = svc ?: fallbackContext
+            val sbn = runCatching { svc?.activeNotifications?.firstOrNull { it.key == key } }.getOrNull()
+            val pkg = sbn?.packageName ?: fallbackPackage
+
+            var launched = false
+            val pi = sbn?.notification?.contentIntent
+            if (pi != null && ctx != null) {
+                launched = sendPendingIntentWithBgStart(ctx, pi)
             }
+            if (!launched && ctx != null && !pkg.isNullOrBlank()) {
+                launched = runCatching {
+                    val launchIntent = ctx.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (launchIntent != null) {
+                        ctx.startActivity(launchIntent)
+                        true
+                    } else false
+                }.onFailure { err ->
+                    Log.d("LaunchNotif", "Fallback launch failed for $pkg: ${err.message}")
+                }.getOrDefault(false)
+            }
+            if (launched && sbn?.isClearable == true && (sbn.notification.flags and Notification.FLAG_AUTO_CANCEL) != 0) {
+                runCatching { svc?.cancelNotification(key) }
+            }
+            Log.d("LaunchNotif", "openNotification key=$key pkg=$pkg launched=$launched")
+        }
+
+        fun invokeNotificationAction(key: String, actionIndex: Int, fallbackContext: Context? = null) {
+            val svc = instance ?: return
+            val sbn = runCatching { svc.activeNotifications?.firstOrNull { it.key == key } }.getOrNull() ?: return
+            val act = sbn.notification.actions?.getOrNull(actionIndex) ?: return
+            val pi = act.actionIntent ?: return
+            val hasRemoteInput = !act.remoteInputs.isNullOrEmpty()
+            if (hasRemoteInput) {
+                // Direct reply requires an input UI; open the notification's app so the user can reply immediately
+                openNotification(key, fallbackContext ?: svc, sbn.packageName)
+                return
+            }
+            val ok = sendPendingIntentWithBgStart(fallbackContext ?: svc, pi)
+            Log.d("LaunchNotif", "invokeAction key=$key idx=$actionIndex title=${act.title} ok=$ok")
         }
 
         fun playPause() {

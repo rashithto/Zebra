@@ -36,9 +36,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -244,7 +248,7 @@ fun DotMatrixWeatherIcon(
     }
 }
 
-/** Subtle repeating dot-grid backdrop decoration matching flat industrial aesthetics. */
+/** Subtle repeating dot-grid backdrop drawn in a single GPU drawPoints call via drawBehind (zero draw-time allocations). */
 @Composable
 fun DotGridBackground(
     modifier: Modifier = Modifier,
@@ -252,20 +256,40 @@ fun DotGridBackground(
     spacing: Dp = 18.dp,
     dotRadius: Dp = 1.dp
 ) {
-    Canvas(modifier = modifier) {
-        val step = spacing.toPx()
-        val radius = dotRadius.toPx()
-        if (step <= 0f) return@Canvas
-        var y = step / 2f
-        while (y < size.height) {
-            var x = step / 2f
-            while (x < size.width) {
-                drawCircle(color = dotColor, radius = radius, center = Offset(x, y))
-                x += step
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val spacingPx = remember(density, spacing) { with(density) { spacing.toPx() }.coerceAtLeast(4f) }
+    val strokePx = remember(density, dotRadius) { with(density) { (dotRadius * 2f).toPx() }.coerceAtLeast(1.5f) }
+    val cachedPoints = remember { object { var w = 0f; var h = 0f; var step = 0f; var pts = emptyList<Offset>() } }
+
+    Box(
+        modifier = modifier.drawBehind {
+            if (size.width != cachedPoints.w || size.height != cachedPoints.h || spacingPx != cachedPoints.step) {
+                val list = ArrayList<Offset>(((size.width / spacingPx) * (size.height / spacingPx)).toInt().coerceAtLeast(1))
+                var y = spacingPx / 2f
+                while (y < size.height) {
+                    var x = spacingPx / 2f
+                    while (x < size.width) {
+                        list.add(Offset(x, y))
+                        x += spacingPx
+                    }
+                    y += spacingPx
+                }
+                cachedPoints.w = size.width
+                cachedPoints.h = size.height
+                cachedPoints.step = spacingPx
+                cachedPoints.pts = list
             }
-            y += step
+            if (cachedPoints.pts.isNotEmpty() && dotColor.alpha > 0f) {
+                drawPoints(
+                    points = cachedPoints.pts,
+                    pointMode = androidx.compose.ui.graphics.PointMode.Points,
+                    color = dotColor,
+                    strokeWidth = strokePx,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            }
         }
-    }
+    )
 }
 
 /** Flat frosted glass card — translucent tinted surface + 1dp faint 10% inner outline, zero shadows. */
@@ -364,9 +388,10 @@ fun NothingToggleSwitch(
             .padding(4.dp),
         contentAlignment = Alignment.CenterStart
     ) {
+        val travelPx = with(androidx.compose.ui.platform.LocalDensity.current) { 20.dp.toPx() }
         Box(
             modifier = Modifier
-                .offset(x = (20.dp * thumbOffset))
+                .offset { IntOffset((travelPx * thumbOffset).roundToInt(), 0) }
                 .size(24.dp)
                 .clip(CircleShape)
                 .background(thumbColor)
@@ -499,8 +524,6 @@ fun LaunchAppIcon(
         !monochrome && iconStyleMode == IconStyleMode.TINTED -> IconStyleMode.ORIGINAL
         else -> iconStyleMode
     }
-    val imageBitmap: ImageBitmap? = remember(bitmap) { bitmap?.asImageBitmap() }
-    val glyphBitmap: ImageBitmap? = remember(monochromeGlyph) { monochromeGlyph?.asImageBitmap() }
     val shape = remember(iconShape, size) {
         when (iconShape) {
             IconShapeStyle.CIRCLE -> CircleShape
@@ -536,120 +559,115 @@ fun LaunchAppIcon(
         IconStyleMode.ORIGINAL -> null
     }
 
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val sizePx = remember(density, size) { with(density) { size.roundToPx() }.coerceIn(48, 224) }
+    val bgArgb = circleBg.toArgb()
+    val fgArgb = if (glyphTint == Color.Unspecified) 0 else glyphTint.toArgb()
+    val borderArgb = when (effectiveMode) {
+        IconStyleMode.OUTLINE_ONLY -> palette.onSurface.copy(alpha = 0.72f).toArgb()
+        IconStyleMode.TINTED -> if (palette.iconBorderEnabled) palette.frostedOutline.toArgb() else 0
+        IconStyleMode.DARK_CIRCLES -> 0x1FFFFFFF
+        IconStyleMode.ORIGINAL -> 0
+    }
+    val hasCustomOverride = overrideCode == "RED_DOT" || overrideCode == "MONO_LETTER" || overrideCode == "RING" || overrideCode == "GRID"
+    val preRendered: ImageBitmap? = remember(
+        bitmap,
+        monochromeGlyph,
+        effectiveMode,
+        iconShape,
+        bgArgb,
+        fgArgb,
+        borderArgb,
+        sizePx,
+        palette.iconScale,
+        palette.iconPaddingDp,
+        hasCustomOverride
+    ) {
+        if (hasCustomOverride || (bitmap == null && monochromeGlyph == null)) return@remember null
+        PreRenderedIconCache.getOrCreate(
+            src = bitmap,
+            glyph = monochromeGlyph,
+            mode = effectiveMode,
+            shape = iconShape,
+            bgArgb = bgArgb,
+            fgArgb = fgArgb,
+            borderArgb = borderArgb,
+            sizePx = sizePx,
+            iconScale = palette.iconScale,
+            paddingPx = with(density) { palette.iconPaddingDp.dp.toPx() }
+        )
+    }
+
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(shape)
-                .background(circleBg)
-                .then(if (borderStroke != null) Modifier.border(borderStroke, shape) else Modifier),
-            contentAlignment = Alignment.Center
-        ) {
-            if (iconShape == IconShapeStyle.DOT_MATRIX) {
-                DotGridBackground(
-                    modifier = Modifier.fillMaxSize(),
-                    dotColor = glyphTint.copy(alpha = if (effectiveMode == IconStyleMode.ORIGINAL) 0.10f else 0.14f),
-                    spacing = 7.dp,
-                    dotRadius = 0.9.dp
-                )
-            }
-            when {
-                overrideCode == "RED_DOT" -> {
-                    Box(
-                        modifier = Modifier
-                            .size(size * 0.36f)
-                            .clip(CircleShape)
-                            .background(palette.accent)
-                    )
-                }
-                overrideCode == "MONO_LETTER" -> {
-                    Text(
-                        text = label.take(1).uppercase(),
-                        fontFamily = GeistFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = (size.value * 0.42f).sp,
-                        color = if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint
-                    )
-                }
-                overrideCode == "RING" -> {
-                    Box(
-                        modifier = Modifier
-                            .size(size * 0.50f)
-                            .border(2.5.dp, if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint, CircleShape)
-                    )
-                }
-                overrideCode == "GRID" -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        repeat(2) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                repeat(2) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(size * 0.13f)
-                                            .clip(CircleShape)
-                                            .background(if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint)
-                                    )
+        if (preRendered != null) {
+            // Fast 120Hz path: single pre-rendered bitmap (circle + border + glyph or clipped icon), zero per-frame ColorFilters!
+            Image(
+                bitmap = preRendered,
+                contentDescription = label,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(shape)
+                    .background(circleBg)
+                    .then(if (borderStroke != null) Modifier.border(borderStroke, shape) else Modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                when (overrideCode) {
+                    "RED_DOT" -> {
+                        Box(
+                            modifier = Modifier
+                                .size(size * 0.36f)
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                        )
+                    }
+                    "MONO_LETTER" -> {
+                        Text(
+                            text = label.take(1).uppercase(),
+                            fontFamily = GeistFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = (size.value * 0.42f).sp,
+                            color = if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint
+                        )
+                    }
+                    "RING" -> {
+                        Box(
+                            modifier = Modifier
+                                .size(size * 0.50f)
+                                .border(2.5.dp, if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint, CircleShape)
+                        )
+                    }
+                    "GRID" -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            repeat(2) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    repeat(2) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(size * 0.13f)
+                                                .clip(CircleShape)
+                                                .background(if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                effectiveMode == IconStyleMode.ORIGINAL && imageBitmap != null -> {
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = label,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(palette.iconPaddingDp.dp)
-                            .clip(shape)
-                            .graphicsLayer {
-                                scaleX = palette.iconScale
-                                scaleY = palette.iconScale
-                            }
-                    )
-                }
-                glyphBitmap != null -> {
-                    // Single solid monochrome glyph centered at ~56% of the circle size
-                    Image(
-                        bitmap = glyphBitmap,
-                        contentDescription = label,
-                        contentScale = ContentScale.Fit,
-                        colorFilter = ColorFilter.tint(glyphTint),
-                        modifier = Modifier
-                            .size(size * 0.56f)
-                            .graphicsLayer {
-                                scaleX = palette.iconScale
-                                scaleY = palette.iconScale
-                            }
-                    )
-                }
-                imageBitmap != null -> {
-                    // Silhouette was rejected as a solid blob/square — fall back to real full-color icon clipped to circle
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = label,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(shape)
-                            .graphicsLayer {
-                                scaleX = palette.iconScale
-                                scaleY = palette.iconScale
-                            }
-                    )
-                }
-                else -> {
-                    Text(
-                        text = label.trim().take(1).uppercase().ifEmpty { "•" },
-                        fontFamily = GeistFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = (size.value * 0.42f).sp,
-                        color = if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint
-                    )
+                    else -> {
+                        Text(
+                            text = label.trim().take(1).uppercase().ifEmpty { "•" },
+                            fontFamily = GeistFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = (size.value * 0.42f).sp,
+                            color = if (effectiveMode == IconStyleMode.ORIGINAL) palette.onSurface else glyphTint
+                        )
+                    }
                 }
             }
         }
@@ -749,5 +767,104 @@ fun MonoPillChip(
                 textAlign = TextAlign.Center
             )
         }
+    }
+}
+
+/**
+ * LRU cache that pre-renders each app icon (circle/shape + border + centered 56% glyph OR clipped original icon)
+ * into a single ImageBitmap so scrolling grids draw one image with zero per-frame ColorFilters or clipping layers.
+ */
+object PreRenderedIconCache {
+    private val cache = object : android.util.LruCache<String, ImageBitmap>(32 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            ((value.width * value.height * 4) / 1024).coerceAtLeast(1)
+    }
+
+    fun clear() {
+        cache.evictAll()
+    }
+
+    fun getOrCreate(
+        src: Bitmap?,
+        glyph: Bitmap?,
+        mode: IconStyleMode,
+        shape: IconShapeStyle,
+        bgArgb: Int,
+        fgArgb: Int,
+        borderArgb: Int,
+        sizePx: Int,
+        iconScale: Float,
+        paddingPx: Float
+    ): ImageBitmap? {
+        val srcId = src?.generationId ?: 0
+        val glyphId = glyph?.generationId ?: 0
+        val key = "${srcId}_${glyphId}_${mode.ordinal}_${shape.ordinal}_${bgArgb}_${fgArgb}_${borderArgb}_${sizePx}_${(iconScale * 100).toInt()}_${paddingPx.toInt()}"
+        cache.get(key)?.let { return it }
+
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        val path = android.graphics.Path()
+        val rect = android.graphics.RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        val r = when (shape) {
+            IconShapeStyle.CIRCLE -> sizePx / 2f
+            IconShapeStyle.ROUNDED_SQUARE -> sizePx * 0.28f
+            IconShapeStyle.SQUIRCLE -> sizePx * 0.36f
+            IconShapeStyle.SQUARE -> sizePx * 0.14f
+            IconShapeStyle.DOT_MATRIX -> sizePx * 0.24f
+        }
+        path.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW)
+
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+        canvas.save()
+        canvas.clipPath(path)
+
+        if ((bgArgb ushr 24) > 0) {
+            paint.color = bgArgb
+            paint.style = android.graphics.Paint.Style.FILL
+            canvas.drawRect(rect, paint)
+        }
+
+        val scale = iconScale.coerceIn(0.6f, 1.4f)
+        when {
+            mode == IconStyleMode.ORIGINAL && src != null -> {
+                val inset = paddingPx.coerceIn(0f, sizePx * 0.2f)
+                val target = sizePx - inset * 2f
+                val half = (target * scale) / 2f
+                val cx = sizePx / 2f
+                val dst = android.graphics.RectF(cx - half, cx - half, cx + half, cx + half)
+                paint.colorFilter = null
+                canvas.drawBitmap(src, null, dst, paint)
+            }
+            glyph != null -> {
+                val glyphSide = sizePx * 0.56f * scale
+                val half = glyphSide / 2f
+                val cx = sizePx / 2f
+                val dst = android.graphics.RectF(cx - half, cx - half, cx + half, cx + half)
+                paint.colorFilter = android.graphics.PorterDuffColorFilter(fgArgb, android.graphics.PorterDuff.Mode.SRC_IN)
+                canvas.drawBitmap(glyph, null, dst, paint)
+                paint.colorFilter = null
+            }
+            src != null -> {
+                val half = (sizePx * scale) / 2f
+                val cx = sizePx / 2f
+                val dst = android.graphics.RectF(cx - half, cx - half, cx + half, cx + half)
+                paint.colorFilter = null
+                canvas.drawBitmap(src, null, dst, paint)
+            }
+        }
+        canvas.restore()
+
+        if ((borderArgb ushr 24) > 0) {
+            paint.style = android.graphics.Paint.Style.STROKE
+            paint.strokeWidth = (sizePx * 0.02f).coerceAtLeast(1.5f)
+            paint.color = borderArgb
+            val halfStroke = paint.strokeWidth / 2f
+            val borderRect = android.graphics.RectF(halfStroke, halfStroke, sizePx - halfStroke, sizePx - halfStroke)
+            canvas.drawRoundRect(borderRect, (r - halfStroke).coerceAtLeast(0f), (r - halfStroke).coerceAtLeast(0f), paint)
+        }
+
+        val img = out.asImageBitmap()
+        cache.put(key, img)
+        return img
     }
 }

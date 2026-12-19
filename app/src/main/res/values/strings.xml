@@ -1,8 +1,15 @@
 <resources>
     <string name="app_name">Launch</string>
     <string name="accessibility_service_label">Launch gestures</string>
-    <string name="accessibility_service_description">Allows Launch to optionally lock the screen on double-tap. Launch Control Panel does NOT use this service and never reads screen content.</string>
+    <string name="accessibility_service_description">Allows Launch to optionally lock the screen on double-tap, provide built-in Back/Home/Recents edge gestures, and display the Control Panel overlay reliably on HyperOS. Launch never reads screen content.</string>
     <string name="dynamic_island_channel_name">Dynamic Island</string>
     <string name="dynamic_island_notification_title">Dynamic Island active</string>
+    <string name="overlay_panel_channel_name">Control Panel Overlay</string>
+    <string name="overlay_panel_notification_title">Launch Panel ready</string>
+    <string name="overlay_panel_notification_text">Swipe just below the status bar or use the Quick Settings tile.</string>
+    <string name="qs_tile_launch_panel">Launch Panel</string>
+    <string name="shortcut_panel_short">Launch Panel</string>
+    <string name="shortcut_panel_long">Open Launch Control Panel</string>
+    <string name="widget_launch_panel_desc">Opens Launch Control Panel overlay over any screen</string>
     <string name="notification_listener_label">Launch notifications &amp; media</string>
 </resources>

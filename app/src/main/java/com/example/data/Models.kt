@@ -8,6 +8,7 @@ enum class ThemeMode { DARK, LIGHT, SYSTEM }
 enum class SwipeDownAction { CONTROL_PANEL, NOTIFICATION_SHADE, NOTHING }
 enum class DrawerLayout { GRID, LIST }
 enum class DrawerSort { NAME, USAGE, INSTALL_DATE }
+enum class EdgeStripWidth(val label: String) { FULL("Full"), LEFT_HALF("Left"), RIGHT_HALF("Right"), CENTER("Center") }
 
 enum class BuiltInWidgetType(val label: String, val defaultColSpan: Int, val defaultRowSpan: Int) {
     TEXT_STATUS("Status", 4, 2),
@@ -67,6 +68,13 @@ enum class PanelTileSize(val label: String, val colSpan: Int, val rowSpan: Int) 
 }
 
 @Immutable
+data class NotificationActionItem(
+    val index: Int,
+    val title: String,
+    val hasRemoteInput: Boolean = false
+)
+
+@Immutable
 data class NotificationEntry(
     val key: String,
     val packageName: String,
@@ -74,7 +82,8 @@ data class NotificationEntry(
     val title: String,
     val text: String,
     val postTime: Long,
-    val isClearable: Boolean
+    val isClearable: Boolean,
+    val actions: List<NotificationActionItem> = emptyList()
 )
 
 enum class WallpaperStyle(val label: String) {
@@ -94,7 +103,7 @@ enum class WallpaperPalette(val label: String, val bgHex: Int, val fgHex: Int, v
 
 @Immutable
 data class AppInfo(
-    val key: String, // packageName|userSerial
+    val key: String, // packageName|activityName|userSerial
     val packageName: String,
     val activityName: String,
     val label: String,
@@ -195,7 +204,8 @@ data class LauncherSettings(
     val doubleTapControlPanel: Boolean = false,
     val twoFingerSwipeDownPanel: Boolean = true,
     val controlPanelHintDismissed: Boolean = false,
-    val debugGestureToasts: Boolean = true,
+    val debugGestureToasts: Boolean = false,
+    val developerSectionUnlocked: Boolean = false,
     val gestureSensitivity: Float = 0.5f,
     val gestureMapJson: String = serializeGestureMap(defaultGestureMap()),
     val dynamicIslandJson: String = "",
@@ -209,12 +219,42 @@ data class LauncherSettings(
     val panelTileCornerDp: Int = 24,
     val panelTileSpacingDp: Int = 12,
     val panelLayoutJson: String = "",
+    // Control Panel over apps overlay
+    val overlayPanelEnabled: Boolean = false,
+    val overlayEdgeStripEnabled: Boolean = true,
+    val overlayEdgeStripWidth: EdgeStripWidth = EdgeStripWidth.FULL,
+    val overlayEdgeStripHeightDp: Int = 24,
+    val overlayEdgeStripOffsetYDp: Int = 0,
+    val overlayEdgeStripSensitivity: Float = 0.5f,
+    val overlayEdgeStripDoubleTap: Boolean = false,
+    val overlayEdgeStripTwoFingerSwipe: Boolean = false,
+    val overlayFloatingHandleEnabled: Boolean = false,
+    val overlayFloatingHandleAutoHide: Boolean = true,
+    val overlayFloatingHandleOffsetXDp: Int = 0,
+    val overlayFloatingHandleOffsetYDp: Int = 8,
+    val overlayHideInFullscreen: Boolean = true,
+    val overlayHideWhenKeyboardOpen: Boolean = true,
+    val overlayPillTriggerEnabled: Boolean = true,
+    val overlayHapticOnOpen: Boolean = true,
+    // Built-in Accessibility navigation gestures
+    val navGesturesEnabled: Boolean = false,
+    val navGestureLeftBack: Boolean = true,
+    val navGestureRightBack: Boolean = true,
+    val navGestureBottomHome: Boolean = true,
+    val navGestureBottomRecents: Boolean = true,
+    val navGestureSideWidthDp: Int = 22,
+    val navGestureBottomHeightDp: Int = 22,
+    val navGestureSensitivity: Float = 0.5f,
+    val navGestureHideInLandscape: Boolean = true,
+    val navGestureHideWhenKeyboardOpen: Boolean = true,
     val hapticFeedback: Boolean = true,
     val hapticStrength: HapticStrength = HapticStrength.LIGHT,
-    // Animations
+    // Animations & Performance
     val animationSpeed: Float = 1.0f,
     val animationBounciness: Float = 0.5f,
     val reduceMotion: Boolean = false,
+    val performanceMode: Boolean = false,
+    val showFrameTimeOverlay: Boolean = false,
     // Wallpaper defaults
     val wallDotSpacing: Int = 24,
     val wallDotSize: Float = 2.5f,

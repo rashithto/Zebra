@@ -61,6 +61,16 @@ class DynamicIslandOverlayService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var chargingHideRunnable: Runnable? = null
+    private var screenReceiverRegistered = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> pillView?.setScreenInteractive(false)
+                Intent.ACTION_SCREEN_ON -> pillView?.setScreenInteractive(true)
+            }
+        }
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -109,6 +119,14 @@ class DynamicIslandOverlayService : Service() {
             addAction(Intent.ACTION_BATTERY_CHANGED)
         }
         runCatching { registerReceiver(batteryReceiver, filter) }
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            registerReceiver(screenReceiver, screenFilter)
+            screenReceiverRegistered = true
+        }
 
         scope.launch {
             DynamicIslandManager.settings.collectLatest { s ->
@@ -139,6 +157,10 @@ class DynamicIslandOverlayService : Service() {
         super.onDestroy()
         chargingHideRunnable?.let { mainHandler.removeCallbacks(it) }
         runCatching { unregisterReceiver(batteryReceiver) }
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            screenReceiverRegistered = false
+        }
         pillView?.let { runCatching { windowManager.removeView(it) } }
         pillView = null
         scope.cancel()
@@ -191,6 +213,18 @@ class DynamicIslandOverlayService : Service() {
             onSwipeUp = {
                 tickHaptic()
                 DynamicIslandManager.dismissCurrent()
+            }
+            onSwipeDown = {
+                val s = ControlPanelOverlayManager.currentSettings()
+                if (s.overlayPanelEnabled && s.overlayPillTriggerEnabled) {
+                    ControlPanelOverlayManager.openOverlay(this@DynamicIslandOverlayService)
+                }
+            }
+            onIdleTap = {
+                val s = ControlPanelOverlayManager.currentSettings()
+                if (s.overlayPanelEnabled && s.overlayPillTriggerEnabled) {
+                    ControlPanelOverlayManager.openOverlay(this@DynamicIslandOverlayService)
+                }
             }
             onSnapChanged = { pos ->
                 tickHaptic()
@@ -278,8 +312,11 @@ class DynamicIslandOverlayService : Service() {
         val flagsBase = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        // Touch-through when idle so status bar taps are never blocked!
-        lp.flags = if (active) flagsBase else (flagsBase or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        val pillPanelTrigger = ControlPanelOverlayManager.currentSettings().let {
+            it.overlayPanelEnabled && it.overlayPillTriggerEnabled
+        }
+        // Touch-through when idle unless the user explicitly enabled Dynamic Island pill -> Control Panel trigger.
+        lp.flags = if (active || pillPanelTrigger) flagsBase else (flagsBase or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         lp.width = dp(targetWidth.toFloat())
         lp.height = dp(targetHeight.toFloat())
         lp.y = dp(settings.verticalOffsetDp.toFloat())
@@ -320,8 +357,13 @@ class DynamicIslandOverlayService : Service() {
         }
         private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD71921.toInt() }
         private val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99FFFFFF.toInt() }
+        private val redPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD71921.toInt() }
+        private val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF34C759.toInt() }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rect = RectF()
         private val secondaryRect = RectF()
+        private val declineRect = RectF()
+        private val answerRect = RectF()
 
         private var activities: List<IslandActivity> = emptyList()
         private var expanded: Boolean = false
@@ -329,10 +371,13 @@ class DynamicIslandOverlayService : Service() {
         private var eqPhase: Float = 0f
         private var animator: ValueAnimator? = null
         private var animSpeed: Float = 1.0f
+        private var screenInteractive: Boolean = true
 
         var onTap: ((IslandActivity) -> Unit)? = null
+        var onIdleTap: (() -> Unit)? = null
         var onLongPress: (() -> Unit)? = null
         var onSwipeUp: (() -> Unit)? = null
+        var onSwipeDown: (() -> Unit)? = null
         var onSnapChanged: ((IslandSnapPosition) -> Unit)? = null
         var onMediaAction: ((String) -> Unit)? = null
 
@@ -347,6 +392,7 @@ class DynamicIslandOverlayService : Service() {
 
         private val eqTicker = object : Runnable {
             override fun run() {
+                if (!screenInteractive) return
                 if (activities.any { it.type == IslandActivityType.MUSIC && it.isPlaying } ||
                     activities.any { it.type == IslandActivityType.RECORDING || it.type == IslandActivityType.CAPTURE }
                 ) {
@@ -355,6 +401,23 @@ class DynamicIslandOverlayService : Service() {
                     postDelayed(this, 60L)
                 }
             }
+        }
+
+        fun setScreenInteractive(interactive: Boolean) {
+            screenInteractive = interactive
+            removeCallbacks(eqTicker)
+            if (!interactive) {
+                animator?.cancel()
+            } else if (activities.any { it.isPlaying || it.type == IslandActivityType.RECORDING || it.type == IslandActivityType.CAPTURE }) {
+                post(eqTicker)
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            removeCallbacks(eqTicker)
+            removeCallbacks(longPressRunnable)
+            animator?.cancel()
         }
 
         fun bind(next: List<IslandActivity>, isExpanded: Boolean, accentColor: Int, speed: Float) {
@@ -366,7 +429,7 @@ class DynamicIslandOverlayService : Service() {
                 animateExpand(if (expanded) 1f else 0f)
             }
             removeCallbacks(eqTicker)
-            if (next.any { it.isPlaying || it.type == IslandActivityType.RECORDING || it.type == IslandActivityType.CAPTURE }) {
+            if (screenInteractive && next.any { it.isPlaying || it.type == IslandActivityType.RECORDING || it.type == IslandActivityType.CAPTURE }) {
                 post(eqTicker)
             }
             invalidate()
@@ -388,13 +451,13 @@ class DynamicIslandOverlayService : Service() {
         private fun d(v: Float): Float = v * resources.displayMetrics.density
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            val head = activities.firstOrNull() ?: return false
+            val head = activities.firstOrNull()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
                     longPressFired = false
-                    postDelayed(longPressRunnable, 420L)
+                    if (head != null) postDelayed(longPressRunnable, 420L)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -409,6 +472,14 @@ class DynamicIslandOverlayService : Service() {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
                     when {
+                        dy > d(24f) -> {
+                            onSwipeDown?.invoke()
+                            return true
+                        }
+                        head == null -> {
+                            onIdleTap?.invoke()
+                            return true
+                        }
                         dy < -d(26f) -> onSwipeUp?.invoke()
                         abs(dx) > d(42f) -> {
                             val snap = if (dx < 0f) IslandSnapPosition.LEFT else IslandSnapPosition.RIGHT
@@ -486,7 +557,7 @@ class DynamicIslandOverlayService : Service() {
                     canvas.drawText(act.elapsedText.ifEmpty { "00:00" }, bounds.right - pad - d(46f), cy + d(5f), numPaint)
                 }
                 IslandActivityType.RECORDING, IslandActivityType.CAPTURE -> {
-                    canvas.drawCircle(bounds.left + pad + d(5f), cy, d(4.5f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD71921.toInt() })
+                    canvas.drawCircle(bounds.left + pad + d(5f), cy, d(4.5f), redPaint)
                     numPaint.textSize = d(11f)
                     numPaint.color = 0xFFD71921.toInt()
                     canvas.drawText("REC", bounds.left + pad + d(15f), cy + d(4f), numPaint)
@@ -519,10 +590,10 @@ class DynamicIslandOverlayService : Service() {
         }
 
         private fun drawMiniBubble(canvas: Canvas, act: IslandActivity, bounds: RectF) {
-            val dotColor = if (act.type == IslandActivityType.RECORDING || act.type == IslandActivityType.CAPTURE) {
+            dotPaint.color = if (act.type == IslandActivityType.RECORDING || act.type == IslandActivityType.CAPTURE) {
                 0xFFD71921.toInt()
             } else accentPaint.color
-            canvas.drawCircle(bounds.centerX(), bounds.centerY(), d(5f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor })
+            canvas.drawCircle(bounds.centerX(), bounds.centerY(), d(5f), dotPaint)
         }
 
         private fun drawExpandedActivity(canvas: Canvas, act: IslandActivity, bounds: RectF) {
@@ -551,10 +622,10 @@ class DynamicIslandOverlayService : Service() {
             } else if (act.type == IslandActivityType.CALL) {
                 val pillH = d(30f)
                 val top = bounds.bottom - pillH - d(14f)
-                val declineRect = RectF(bounds.left + pad, top, bounds.centerX() - d(6f), top + pillH)
-                val answerRect = RectF(bounds.centerX() + d(6f), top, bounds.right - pad, top + pillH)
-                canvas.drawRoundRect(declineRect, pillH / 2f, pillH / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD71921.toInt() })
-                canvas.drawRoundRect(answerRect, pillH / 2f, pillH / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF34C759.toInt() })
+                declineRect.set(bounds.left + pad, top, bounds.centerX() - d(6f), top + pillH)
+                answerRect.set(bounds.centerX() + d(6f), top, bounds.right - pad, top + pillH)
+                canvas.drawRoundRect(declineRect, pillH / 2f, pillH / 2f, redPaint)
+                canvas.drawRoundRect(answerRect, pillH / 2f, pillH / 2f, greenPaint)
                 textPaint.textSize = d(11f)
                 textPaint.color = Color.WHITE
                 canvas.drawText("Decline", declineRect.centerX() - d(20f), declineRect.centerY() + d(4f), textPaint)

@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.ActiveOverlay
 import com.example.data.AppInfo
+import com.example.data.EdgeStripWidth
 import com.example.data.GestureAction
 import com.example.data.GestureBinding
 import com.example.data.GestureType
@@ -70,6 +71,8 @@ import com.example.data.SwipeDownAction
 import com.example.data.ThemeMode
 import com.example.data.deserializeGestureMap
 import com.example.data.serializeGestureMap
+import com.example.services.ControlPanelOverlayManager
+import com.example.services.LaunchAccessibilityService
 import com.example.services.PermissionHelper
 import com.example.services.SystemControlHelper
 import androidx.compose.ui.text.font.FontWeight
@@ -100,12 +103,15 @@ fun SettingsScreen(
     onBuildThemeJson: () -> String,
     onRestoreJson: (String) -> Unit,
     onShowMessage: (String) -> Unit,
+    onRunSelfCheck: () -> List<Pair<String, String>> = { emptyList() },
     onClose: () -> Unit
 ) {
     val palette = LaunchTokens.palette
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var cityDraft by remember(settings.weatherCity) { mutableStateOf(settings.weatherCity) }
+    var versionTapCount by remember { mutableStateOf(0) }
+    var selfCheckReport by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -382,10 +388,10 @@ fun SettingsScreen(
                         onCheckedChange = { onUpdateSettings { s -> s.copy(doubleTapToLock = it) } }
                     )
                     SettingSwitchRow(
-                        title = "Debug gesture toasts",
-                        subtitle = "Shows \"Gesture consumed\" & \"Control Panel opened\"",
-                        checked = settings.debugGestureToasts,
-                        onCheckedChange = { onUpdateSettings { s -> s.copy(debugGestureToasts = it) } }
+                        title = "Performance mode",
+                        subtitle = "Reduces blur/transparency, simplifies animations & stops wallpaper color updates",
+                        checked = settings.performanceMode,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(performanceMode = it, reduceMotion = if (it) true else s.reduceMotion) } }
                     )
                     SettingSwitchRow(
                         title = "Haptic ticks",
@@ -395,6 +401,18 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            SectionHeader("CONTROL PANEL OVER APPS", accentDot = true)
+            ControlPanelOverAppsCard(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings
+            )
+
+            SectionHeader("NAVIGATION GESTURES", accentDot = true)
+            NavigationGesturesCard(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings
+            )
 
             SectionHeader("DYNAMIC ISLAND", accentDot = true)
             FlatCard(
@@ -605,7 +623,447 @@ fun SettingsScreen(
                     }
                 }
             }
+            if (settings.developerSectionUnlocked) {
+                SectionHeader("DEVELOPER", accentDot = true)
+                FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingSwitchRow(
+                            title = "Frame-time overlay",
+                            subtitle = "Shows live FPS, average ms & jank count",
+                            checked = settings.showFrameTimeOverlay,
+                            onCheckedChange = { onUpdateSettings { s -> s.copy(showFrameTimeOverlay = it) } }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            MonoPillChip(
+                                label = "Run self-check",
+                                selected = true,
+                                useAccent = true,
+                                onClick = { selfCheckReport = onRunSelfCheck() },
+                                modifier = Modifier.weight(1f).testTag("run_self_check_button")
+                            )
+                            MonoPillChip(
+                                label = "Hide section",
+                                selected = false,
+                                onClick = {
+                                    versionTapCount = 0
+                                    selfCheckReport = emptyList()
+                                    onUpdateSettings { s -> s.copy(developerSectionUnlocked = false) }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (selfCheckReport.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(palette.elevated)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "SELF-CHECK REPORT",
+                                    fontFamily = SpaceMonoFontFamily,
+                                    fontSize = 11.sp,
+                                    color = palette.accent
+                                )
+                                selfCheckReport.forEach { (label, value) ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            color = palette.muted,
+                                            modifier = Modifier.weight(0.45f).padding(end = 8.dp)
+                                        )
+                                        Text(
+                                            text = value,
+                                            fontFamily = GeistMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            color = if (value.startsWith("MISSING", ignoreCase = true) || value.startsWith("DENIED", ignoreCase = true) || value.startsWith("ERROR", ignoreCase = true)) {
+                                                palette.accent
+                                            } else {
+                                                palette.onSurface
+                                            },
+                                            modifier = Modifier.weight(0.55f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Version footer (tap 7x to unlock hidden Developer section)
+            FlatCard(
+                cornerRadius = 20.dp,
+                backgroundColor = palette.elevated,
+                onClick = {
+                    if (!settings.developerSectionUnlocked) {
+                        val next = versionTapCount + 1
+                        if (next >= 7) {
+                            versionTapCount = 0
+                            onUpdateSettings { s -> s.copy(developerSectionUnlocked = true) }
+                        } else {
+                            versionTapCount = next
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("settings_version_footer")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LAUNCH",
+                        fontFamily = SpaceMonoFontFamily,
+                        fontSize = 11.sp,
+                        color = palette.onSurface
+                    )
+                    Text(
+                        text = when {
+                            settings.developerSectionUnlocked -> "DEVELOPER UNLOCKED"
+                            versionTapCount > 0 -> "${7 - versionTapCount} taps left"
+                            else -> "VERSION"
+                        },
+                        fontFamily = GeistMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = palette.muted
+                    )
+                }
+            }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun ControlPanelOverAppsCard(
+    settings: LauncherSettings,
+    onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val context = LocalContext.current
+    val hasOverlay = PermissionHelper.hasOverlayPermission(context)
+    val hasA11y = LaunchAccessibilityService.isAvailable() || PermissionHelper.hasAccessibility(context)
+    val modeLabel = ControlPanelOverlayManager.activeModeLabel(context)
+
+    FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Short onboarding note explaining Android's status-bar limitation
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.elevated)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(Icons.Outlined.Info, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Swipe down from just below the status bar, or use the pill or Quick Settings tile. Swipes starting inside the status bar itself always open the system panel and can't be blocked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted
+                )
+            }
+
+            SettingSwitchRow(
+                title = "Control Panel over apps",
+                subtitle = "Active mode: $modeLabel",
+                checked = settings.overlayPanelEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { s -> s.copy(overlayPanelEnabled = enabled) }
+                }
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MonoPillChip(
+                    label = "Test",
+                    selected = true,
+                    useAccent = true,
+                    onClick = {
+                        if (ControlPanelOverlayManager.canShowOverlay(context)) {
+                            ControlPanelOverlayManager.openOverlay(context)
+                        } else {
+                            PermissionHelper.openPermissionSettings(context, PermissionKind.OVERLAY)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).testTag("test_overlay_panel_button")
+                )
+                MonoPillChip(
+                    label = if (hasOverlay) "Overlay OK" else "Overlay perm",
+                    selected = hasOverlay,
+                    onClick = { PermissionHelper.openPermissionSettings(context, PermissionKind.OVERLAY) },
+                    modifier = Modifier.weight(1f)
+                )
+                MonoPillChip(
+                    label = if (hasA11y) "A11y OK" else "A11y (opt.)",
+                    selected = hasA11y,
+                    onClick = { PermissionHelper.openPermissionSettings(context, PermissionKind.ACCESSIBILITY) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            SettingSwitchRow(
+                title = "Edge strip trigger",
+                subtitle = "Invisible strip right below the status bar",
+                checked = settings.overlayEdgeStripEnabled,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(overlayEdgeStripEnabled = it) } }
+            )
+
+            if (settings.overlayEdgeStripEnabled) {
+                Text("STRIP WIDTH", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    EdgeStripWidth.entries.forEach { w ->
+                        MonoPillChip(
+                            label = w.label,
+                            selected = settings.overlayEdgeStripWidth == w,
+                            onClick = { onUpdateSettings { s -> s.copy(overlayEdgeStripWidth = w) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Text("STRIP HEIGHT · ${settings.overlayEdgeStripHeightDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                NothingThinSlider(
+                    value = settings.overlayEdgeStripHeightDp.toFloat(),
+                    onValueChange = { v -> onUpdateSettings { it.copy(overlayEdgeStripHeightDp = v.toInt()) } },
+                    valueRange = 12f..48f
+                )
+                Text("POSITION BELOW STATUS BAR · ${settings.overlayEdgeStripOffsetYDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                NothingThinSlider(
+                    value = settings.overlayEdgeStripOffsetYDp.toFloat(),
+                    onValueChange = { v -> onUpdateSettings { it.copy(overlayEdgeStripOffsetYDp = v.toInt()) } },
+                    valueRange = 0f..200f
+                )
+                Text("SWIPE SENSITIVITY · ${(settings.overlayEdgeStripSensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+                NothingThinSlider(
+                    value = settings.overlayEdgeStripSensitivity,
+                    onValueChange = { v -> onUpdateSettings { it.copy(overlayEdgeStripSensitivity = v) } },
+                    valueRange = 0.15f..1.0f
+                )
+                SettingSwitchRow(
+                    title = "Double-tap strip to open",
+                    subtitle = "Optional alternative to swiping down",
+                    checked = settings.overlayEdgeStripDoubleTap,
+                    onCheckedChange = { onUpdateSettings { s -> s.copy(overlayEdgeStripDoubleTap = it) } }
+                )
+                SettingSwitchRow(
+                    title = "Two-finger swipe down",
+                    subtitle = "Swipe down with 2 fingers from the strip",
+                    checked = settings.overlayEdgeStripTwoFingerSwipe,
+                    onCheckedChange = { onUpdateSettings { s -> s.copy(overlayEdgeStripTwoFingerSwipe = it) } }
+                )
+            }
+
+            SettingSwitchRow(
+                title = "Dynamic Island pill trigger",
+                subtitle = "Swipe down on the pill or tap it when idle",
+                checked = settings.overlayPillTriggerEnabled,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(overlayPillTriggerEnabled = it) } }
+            )
+            SettingSwitchRow(
+                title = "Floating dot-handle",
+                subtitle = "Optional movable handle at top center",
+                checked = settings.overlayFloatingHandleEnabled,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(overlayFloatingHandleEnabled = it) } }
+            )
+            if (settings.overlayFloatingHandleEnabled) {
+                SettingSwitchRow(
+                    title = "Auto-hide handle after 3s",
+                    subtitle = "Fades out when idle, wakes on touch",
+                    checked = settings.overlayFloatingHandleAutoHide,
+                    onCheckedChange = { onUpdateSettings { s -> s.copy(overlayFloatingHandleAutoHide = it) } }
+                )
+            }
+            SettingSwitchRow(
+                title = "Hide in full-screen / landscape",
+                subtitle = "Hides edge strip & handle during games or videos",
+                checked = settings.overlayHideInFullscreen,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(overlayHideInFullscreen = it) } }
+            )
+            SettingSwitchRow(
+                title = "Hide when keyboard is open",
+                subtitle = "Avoids interfering while typing",
+                checked = settings.overlayHideWhenKeyboardOpen,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(overlayHideWhenKeyboardOpen = it) } }
+            )
+            SettingSwitchRow(
+                title = "Haptic tick on open",
+                subtitle = "Subtle vibration when overlay opens",
+                checked = settings.overlayHapticOnOpen,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(overlayHapticOnOpen = it) } }
+            )
+
+            // HyperOS / Xiaomi background reliability shortcuts
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.elevated)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("HYPEROS / POCO F6 SETUP", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
+                Text(
+                    "Enable Autostart, allow \"Display pop-up windows while running in the background\", and set Battery saver to \"No restrictions\" so HyperOS doesn't kill the overlay.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    MonoPillChip(
+                        label = "Autostart",
+                        selected = false,
+                        onClick = { SystemControlHelper.openSystemPanel(context, "hyperos_autostart") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MonoPillChip(
+                        label = "Pop-ups",
+                        selected = false,
+                        onClick = { SystemControlHelper.openSystemPanel(context, "hyperos_popup") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MonoPillChip(
+                        label = "Battery",
+                        selected = false,
+                        onClick = { SystemControlHelper.openSystemPanel(context, "battery_unrestricted") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigationGesturesCard(
+    settings: LauncherSettings,
+    onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit
+) {
+    val palette = LaunchTokens.palette
+    val context = LocalContext.current
+    val hasA11y = LaunchAccessibilityService.isAvailable() || PermissionHelper.hasAccessibility(context)
+
+    FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!hasA11y) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.elevated)
+                        .clickable { PermissionHelper.openPermissionSettings(context, PermissionKind.ACCESSIBILITY) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("ACCESSIBILITY REQUIRED", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                        Text(
+                            "Enable Launch Accessibility service to use Back, Home & Recents edge gestures. Never reads screen content.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.muted
+                        )
+                    }
+                    Text("OPEN", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                }
+            }
+
+            SettingSwitchRow(
+                title = "Navigation gestures",
+                subtitle = if (hasA11y) "Edge Back, bottom Home & hold Recents" else "Requires Accessibility service",
+                checked = settings.navGesturesEnabled && hasA11y,
+                onCheckedChange = { enabled ->
+                    if (enabled && !hasA11y) {
+                        onUpdateSettings { s -> s.copy(navGesturesEnabled = false) }
+                        PermissionHelper.openPermissionSettings(context, PermissionKind.ACCESSIBILITY)
+                    } else {
+                        onUpdateSettings { s -> s.copy(navGesturesEnabled = enabled) }
+                    }
+                }
+            )
+
+            Text("ACTIONS", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            SettingSwitchRow(
+                title = "Left edge swipe → Back",
+                subtitle = "Swipe inward from the left edge",
+                checked = settings.navGestureLeftBack,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(navGestureLeftBack = it) } }
+            )
+            SettingSwitchRow(
+                title = "Right edge swipe → Back",
+                subtitle = "Swipe inward from the right edge",
+                checked = settings.navGestureRightBack,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(navGestureRightBack = it) } }
+            )
+            SettingSwitchRow(
+                title = "Bottom swipe up → Home",
+                subtitle = "Swipe up quickly from the bottom strip",
+                checked = settings.navGestureBottomHome,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(navGestureBottomHome = it) } }
+            )
+            SettingSwitchRow(
+                title = "Bottom swipe up & hold → Recents",
+                subtitle = "Swipe up and pause briefly (~0.3s)",
+                checked = settings.navGestureBottomRecents,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(navGestureBottomRecents = it) } }
+            )
+
+            Text("SIDE STRIP WIDTH · ${settings.navGestureSideWidthDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            NothingThinSlider(
+                value = settings.navGestureSideWidthDp.toFloat(),
+                onValueChange = { v -> onUpdateSettings { it.copy(navGestureSideWidthDp = v.toInt()) } },
+                valueRange = 12f..48f
+            )
+            Text("BOTTOM STRIP HEIGHT · ${settings.navGestureBottomHeightDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            NothingThinSlider(
+                value = settings.navGestureBottomHeightDp.toFloat(),
+                onValueChange = { v -> onUpdateSettings { it.copy(navGestureBottomHeightDp = v.toInt()) } },
+                valueRange = 12f..48f
+            )
+            Text("SENSITIVITY · ${(settings.navGestureSensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            NothingThinSlider(
+                value = settings.navGestureSensitivity,
+                onValueChange = { v -> onUpdateSettings { it.copy(navGestureSensitivity = v) } },
+                valueRange = 0.15f..1.0f
+            )
+
+            SettingSwitchRow(
+                title = "Hide in landscape video & games",
+                subtitle = "Disables strips automatically in landscape orientation",
+                checked = settings.navGestureHideInLandscape,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(navGestureHideInLandscape = it) } }
+            )
+            SettingSwitchRow(
+                title = "Hide when keyboard is open",
+                subtitle = "Prevents accidental Back/Home while typing",
+                checked = settings.navGestureHideWhenKeyboardOpen,
+                onCheckedChange = { onUpdateSettings { s -> s.copy(navGestureHideWhenKeyboardOpen = it) } }
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.elevated)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(Icons.Outlined.Info, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "The system's 3-button bar can't be hidden by Launch. Use the Second Space trick to hide it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted
+                )
+            }
         }
     }
 }

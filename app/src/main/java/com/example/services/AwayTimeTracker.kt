@@ -51,8 +51,8 @@ object AwayTimeTracker {
     private val KEY_LAST_BREAK = longPreferencesKey("last_break_ms")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    private val shortFmt = SimpleDateFormat("EEE", Locale.US)
+    private fun dayFmt() = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    private fun shortFmt() = SimpleDateFormat("EEE", Locale.US)
 
     private var registered = false
     private val _state = MutableStateFlow(AwayTimeState(dailyStats = emptyWeek()))
@@ -89,7 +89,7 @@ object AwayTimeTracker {
                 addAction(Intent.ACTION_USER_PRESENT)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
             } else {
                 appCtx.registerReceiver(receiver, filter)
             }
@@ -106,7 +106,7 @@ object AwayTimeTracker {
             if (duration < 10_000L) return@edit
             prefs[KEY_LAST_BREAK] = duration
 
-            val todayKey = dayFmt.format(Date(nowMs))
+            val todayKey = dayFmt().format(Date(nowMs))
             val existing = parseDays(prefs[KEY_DAYS_JSON].orEmpty()).toMutableMap()
             val prev = existing[todayKey]
             val newLongest = maxOf(prev?.longest ?: 0L, duration)
@@ -138,12 +138,12 @@ object AwayTimeTracker {
         val week = mutableListOf<AwayDayStat>()
         for (i in 6 downTo 0) {
             val c = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -i) }
-            val key = dayFmt.format(c.time)
-            val short = shortFmt.format(c.time).uppercase().take(2)
+            val key = dayFmt().format(c.time)
+            val short = shortFmt().format(c.time).uppercase().take(2)
             val d = rawMap[key]
             week.add(AwayDayStat(key, short, d?.longest ?: 0L, d?.total ?: 0L))
         }
-        val todayKey = dayFmt.format(Date())
+        val todayKey = dayFmt().format(Date())
         val longestToday = rawMap[todayKey]?.longest ?: 0L
         val longestWeek = week.maxOfOrNull { it.longestBreakMs } ?: 0L
         _state.value = AwayTimeState(
@@ -193,7 +193,7 @@ object AwayTimeTracker {
         val cal = Calendar.getInstance()
         return (6 downTo 0).map { i ->
             val c = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -i) }
-            AwayDayStat(dayFmt.format(c.time), shortFmt.format(c.time).uppercase().take(2), 0L, 0L)
+            AwayDayStat(dayFmt().format(c.time), shortFmt().format(c.time).uppercase().take(2), 0L, 0L)
         }
     }
 }

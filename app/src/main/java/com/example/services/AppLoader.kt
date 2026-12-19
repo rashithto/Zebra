@@ -41,6 +41,10 @@ class AppLoader(private val context: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
+    private val composedIconCache = object : LruCache<String, Bitmap>(28 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
     @Volatile
     var lastLoadSummary: String = ""
         private set
@@ -68,8 +72,8 @@ class AppLoader(private val context: Context) {
                 val pkg = info.applicationInfo.packageName
                 if (pkg == context.packageName) return@forEach
                 val activityName = info.name
-                val key = "$pkg|$serial"
-                val cacheKey = "$pkg|$activityName|$serial|v2"
+                val key = "$pkg|$activityName|$serial"
+                val cacheKey = "$key|v3"
 
                 var drawable: Drawable? = null
                 val icon = iconCache.get(cacheKey) ?: runCatching {
@@ -127,6 +131,7 @@ class AppLoader(private val context: Context) {
         val prefix = "$packageName|"
         iconCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { iconCache.remove(it) }
         glyphCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { glyphCache.remove(it) }
+        composedIconCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { composedIconCache.remove(it) }
     }
 
     fun launchApp(app: AppInfo): Boolean {
