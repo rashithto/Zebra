@@ -32,8 +32,12 @@ import kotlinx.coroutines.withContext
 
 /** Loads installed launchable apps across personal & work profiles with LRU bitmap & monochrome glyph caching for 120Hz scrolling. */
 class AppLoader(private val context: Context) {
-    private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
-    private val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
+    private val launcherApps: LauncherApps? by lazy {
+        runCatching { context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps }.getOrNull()
+    }
+    private val userManager: UserManager? by lazy {
+        runCatching { context.getSystemService(Context.USER_SERVICE) as? UserManager }.getOrNull()
+    }
     private val iconCache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }

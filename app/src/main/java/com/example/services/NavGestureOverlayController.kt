@@ -20,6 +20,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import com.example.LaunchServiceGuard
 import com.example.data.LauncherSettings
 import com.example.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
@@ -116,7 +117,7 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
     }.getOrDefault(false)
 
     private fun shouldHideAll(): Boolean {
-        if (!currentSettings.navGesturesEnabled) return true
+        if (!currentSettings.navGesturesEnabled || !LaunchServiceGuard.isNavGesturesArmed()) return true
         if (!isScreenInteractive) return true
         if (currentSettings.navGestureHideInLandscape && isLandscape()) return true
         if (currentSettings.navGestureHideWhenKeyboardOpen && isImeVisible) return true
@@ -167,7 +168,7 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
 
     private fun syncStrips() {
         val wm = windowManager
-        if (!currentSettings.navGesturesEnabled || wm == null || !LaunchAccessibilityService.isAvailable()) {
+        if (!currentSettings.navGesturesEnabled || !LaunchServiceGuard.isNavGesturesArmed() || wm == null || !LaunchAccessibilityService.isAvailable()) {
             removeAllStrips()
             return
         }

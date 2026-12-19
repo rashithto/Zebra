@@ -14,6 +14,13 @@
 -keep class com.example.services.LaunchNotificationListenerService { *; }
 -keep class com.example.services.DynamicIslandOverlayService { *; }
 
+# Keep ViewModel classes and constructors for AndroidViewModelFactory / reflection
+-keep class * extends androidx.lifecycle.ViewModel {
+    public <init>(android.app.Application);
+    public <init>();
+}
+-keep class com.example.ui.LauncherViewModel { *; }
+
 # Keep Kotlin coroutines & Compose runtime metadata
 -dontwarn kotlin.coroutines.**
 -dontwarn okhttp3.**

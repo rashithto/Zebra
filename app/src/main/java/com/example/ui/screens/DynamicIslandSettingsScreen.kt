@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppInfo
+import com.example.LaunchServiceGuard
 import com.example.data.DynamicIslandSettings
 import com.example.data.IslandActivity
 import com.example.data.IslandActivityType
@@ -193,15 +194,19 @@ fun DynamicIslandSettingsScreen(
                     IslandToggleRow(
                         title = "Enable Dynamic Island",
                         subtitle = if (hasOverlay) "Touch-through when idle · Poco F6 punch-hole" else "Grant overlay permission first",
-                        checked = islandSettings.enabled && hasOverlay,
+                        checked = islandSettings.enabled && hasOverlay && LaunchServiceGuard.isDynamicIslandArmed(),
                         onCheckedChange = { want ->
                             hasOverlay = PermissionHelper.hasOverlayPermission(context)
                             if (want && !hasOverlay) {
+                                LaunchServiceGuard.armDynamicIsland(false)
                                 onShowMessage("Grant Display over other apps first")
                                 PermissionHelper.openPermissionSettings(context, PermissionKind.OVERLAY)
                                 onUpdateIsland { it.copy(enabled = false) }
                             } else {
+                                LaunchServiceGuard.armDynamicIsland(want)
+                                val next = islandSettings.copy(enabled = want)
                                 onUpdateIsland { it.copy(enabled = want) }
+                                DynamicIslandManager.applySettings(context, next)
                             }
                         }
                     )

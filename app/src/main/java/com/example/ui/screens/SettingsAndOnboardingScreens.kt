@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.CrashLogger
+import com.example.LaunchServiceGuard
 import com.example.data.ActiveOverlay
 import com.example.data.AppInfo
 import com.example.data.EdgeStripWidth
@@ -908,9 +909,18 @@ private fun ControlPanelOverAppsCard(
             SettingSwitchRow(
                 title = "Control Panel over apps",
                 subtitle = "Active mode: $modeLabel",
-                checked = settings.overlayPanelEnabled,
+                checked = settings.overlayPanelEnabled && LaunchServiceGuard.isControlPanelArmed() && ControlPanelOverlayManager.canShowOverlay(context),
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { s -> s.copy(overlayPanelEnabled = enabled) }
+                    if (enabled && !ControlPanelOverlayManager.canShowOverlay(context)) {
+                        LaunchServiceGuard.armControlPanel(false)
+                        onUpdateSettings { s -> s.copy(overlayPanelEnabled = false) }
+                        PermissionHelper.openPermissionSettings(context, PermissionKind.OVERLAY)
+                    } else {
+                        LaunchServiceGuard.armControlPanel(enabled)
+                        val nextSettings = settings.copy(overlayPanelEnabled = enabled)
+                        onUpdateSettings { s -> s.copy(overlayPanelEnabled = enabled) }
+                        ControlPanelOverlayManager.applySettings(context, nextSettings)
+                    }
                 }
             )
 
@@ -1109,12 +1119,14 @@ private fun NavigationGesturesCard(
             SettingSwitchRow(
                 title = "Navigation gestures",
                 subtitle = if (hasA11y) "Edge Back, bottom Home & hold Recents" else "Requires Accessibility service",
-                checked = settings.navGesturesEnabled && hasA11y,
+                checked = settings.navGesturesEnabled && hasA11y && LaunchServiceGuard.isNavGesturesArmed(),
                 onCheckedChange = { enabled ->
                     if (enabled && !hasA11y) {
+                        LaunchServiceGuard.armNavGestures(false)
                         onUpdateSettings { s -> s.copy(navGesturesEnabled = false) }
                         PermissionHelper.openPermissionSettings(context, PermissionKind.ACCESSIBILITY)
                     } else {
+                        LaunchServiceGuard.armNavGestures(enabled)
                         onUpdateSettings { s -> s.copy(navGesturesEnabled = enabled) }
                     }
                 }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.util.Log
+import com.example.LaunchServiceGuard
 import com.example.data.DynamicIslandSettings
 import com.example.data.DynamicIslandState
 import com.example.data.IslandActivity
@@ -43,14 +44,15 @@ object DynamicIslandManager {
 
     fun applySettings(context: Context, next: DynamicIslandSettings) {
         val prev = _settings.value
-        val safeNext = if (next.enabled && !PermissionHelper.hasOverlayPermission(context)) {
+        val allowed = LaunchServiceGuard.isDynamicIslandArmed() && PermissionHelper.hasOverlayPermission(context)
+        val safeNext = if (next.enabled && !allowed) {
             next.copy(enabled = false)
         } else {
             next
         }
         _settings.value = safeNext
         rebuildVisibleList()
-        if (safeNext.enabled && PermissionHelper.hasOverlayPermission(context)) {
+        if (safeNext.enabled && allowed) {
             startOverlayService(context)
         } else if (prev.enabled || !safeNext.enabled) {
             stopOverlayService(context)
@@ -64,7 +66,7 @@ object DynamicIslandManager {
 
     fun syncOverlayService(context: Context) {
         val s = _settings.value
-        if (s.enabled && PermissionHelper.hasOverlayPermission(context)) {
+        if (s.enabled && LaunchServiceGuard.isDynamicIslandArmed() && PermissionHelper.hasOverlayPermission(context)) {
             startOverlayService(context)
         } else {
             stopOverlayService(context)

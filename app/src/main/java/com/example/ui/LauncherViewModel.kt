@@ -5,8 +5,12 @@ import android.content.pm.LauncherApps
 import android.os.UserHandle
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.LaunchServiceGuard
 import com.example.data.ActiveOverlay
+import com.example.data.DynamicIslandSettings
 import com.example.data.AppInfo
 import com.example.data.AppShortcutItem
 import com.example.data.BackupManager
@@ -68,7 +72,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -76,72 +82,90 @@ import kotlinx.coroutines.withContext
 
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
-    private val repository = LaunchRepository(LaunchDatabase.getInstance(context))
-    private val settingsStore = SettingsStore(context)
-    private val collectorStorage = CollectorStorage(context)
-    private val captureStorage = CaptureStorage(context)
-    val appLoader = AppLoader(context)
-    val liveSystemMonitor = LiveSystemStateMonitor(context)
-    val liveSystemState: StateFlow<LiveSystemState> = liveSystemMonitor.state
-    private val weatherClient = WeatherClient()
 
-    val settings: StateFlow<LauncherSettings> = settingsStore.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, LauncherSettings())
+    private val repository by lazy { LaunchRepository(LaunchDatabase.getInstance(context)) }
+    private val settingsStore by lazy { SettingsStore(context) }
+    private val collectorStorage by lazy { CollectorStorage(context) }
+    private val captureStorage by lazy { CaptureStorage(context) }
+    val appLoader by lazy { AppLoader(context) }
+    val liveSystemMonitor by lazy { LiveSystemStateMonitor(context) }
+    private val weatherClient by lazy { WeatherClient() }
+
+    @Volatile
+    private var monitorInitialized = false
+
+    @Volatile
+    private var packageCallbackRegistered = false
+
+    private val _isLoading = MutableStateFlow(true)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _startupError = MutableStateFlow<String?>(null)
+    val startupError: StateFlow<String?> = _startupError.asStateFlow()
+
+    private val _settings = MutableStateFlow(LauncherSettings())
+    val settings: StateFlow<LauncherSettings> = _settings.asStateFlow()
+
+    private val _liveSystemState = MutableStateFlow(LiveSystemState())
+    val liveSystemState: StateFlow<LiveSystemState> = _liveSystemState.asStateFlow()
 
     val awayState: StateFlow<AwayTimeState> = AwayTimeTracker.state
     val privacyState: StateFlow<PrivacyState> = PrivacyIndicatorHelper.state
 
-    val stickers: StateFlow<List<CollectorSticker>> = collectorStorage.stickersFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val placedStickers: StateFlow<List<PlacedSticker>> = collectorStorage.placedFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val captures: StateFlow<List<CaptureItem>> = captureStorage.capturesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _stickers = MutableStateFlow<List<CollectorSticker>>(emptyList())
+    val stickers: StateFlow<List<CollectorSticker>> = _stickers.asStateFlow()
+
+    private val _placedStickers = MutableStateFlow<List<PlacedSticker>>(emptyList())
+    val placedStickers: StateFlow<List<PlacedSticker>> = _placedStickers.asStateFlow()
+
+    private val _captures = MutableStateFlow<List<CaptureItem>>(emptyList())
+    val captures: StateFlow<List<CaptureItem>> = _captures.asStateFlow()
 
     private val _availableIconPacks = MutableStateFlow<List<IconPackInfo>>(emptyList())
     val availableIconPacks: StateFlow<List<IconPackInfo>> = _availableIconPacks.asStateFlow()
 
-    val homeItems: StateFlow<List<HomeItemEntity>> = repository.homeItems
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _homeItems = MutableStateFlow<List<HomeItemEntity>>(emptyList())
+    val homeItems: StateFlow<List<HomeItemEntity>> = _homeItems.asStateFlow()
 
-    val folders: StateFlow<List<FolderEntity>> = repository.folders
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _folders = MutableStateFlow<List<FolderEntity>>(emptyList())
+    val folders: StateFlow<List<FolderEntity>> = _folders.asStateFlow()
 
-    val widgets: StateFlow<List<WidgetEntity>> = repository.widgets
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _widgets = MutableStateFlow<List<WidgetEntity>>(emptyList())
+    val widgets: StateFlow<List<WidgetEntity>> = _widgets.asStateFlow()
 
-    val controlTiles: StateFlow<List<ControlTileEntity>> = repository.controlTiles
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _controlTiles = MutableStateFlow<List<ControlTileEntity>>(emptyList())
+    val controlTiles: StateFlow<List<ControlTileEntity>> = _controlTiles.asStateFlow()
 
-    val todos: StateFlow<List<TodoEntity>> = repository.todos
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _todos = MutableStateFlow<List<TodoEntity>>(emptyList())
+    val todos: StateFlow<List<TodoEntity>> = _todos.asStateFlow()
 
-    val noteText: StateFlow<String> = repository.note
-        .combine(MutableStateFlow(Unit)) { note, _ -> note?.content.orEmpty() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    private val _noteText = MutableStateFlow("")
+    val noteText: StateFlow<String> = _noteText.asStateFlow()
 
-    val hiddenAppKeys: StateFlow<Set<String>> = repository.hiddenApps
-        .combine(MutableStateFlow(Unit)) { list, _ -> list.map { it.appKey }.toSet() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    private val _hiddenAppKeys = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenAppKeys: StateFlow<Set<String>> = _hiddenAppKeys.asStateFlow()
 
-    val iconOverrides: StateFlow<Map<String, String>> = repository.iconOverrides
-        .combine(MutableStateFlow(Unit)) { list, _ -> list.associate { it.appKey to it.overrideCode } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    private val _iconOverrides = MutableStateFlow<Map<String, String>>(emptyMap())
+    val iconOverrides: StateFlow<Map<String, String>> = _iconOverrides.asStateFlow()
 
     val notificationCounts: StateFlow<Map<String, Int>> = LaunchNotificationListenerService.notificationCounts
     val notificationsList = LaunchNotificationListenerService.notificationsList
     val activeMedia: StateFlow<MediaTrackState> = LaunchNotificationListenerService.activeMedia
 
-    val widgetConfigs: StateFlow<Map<Long, com.example.data.WidgetStyleConfig>> = settingsStore.widgetConfigsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
-    val widgetPresets: StateFlow<List<com.example.data.WidgetPreset>> = settingsStore.widgetPresetsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val customThemePresets: StateFlow<List<com.example.data.ThemePreset>> = settingsStore.themePresetsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val layoutProfiles: StateFlow<List<com.example.data.LayoutProfile>> = settingsStore.profilesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val pinnedNotes: StateFlow<List<String>> = settingsStore.pinnedNotesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, listOf("", "", "", ""))
+    private val _widgetConfigs = MutableStateFlow<Map<Long, com.example.data.WidgetStyleConfig>>(emptyMap())
+    val widgetConfigs: StateFlow<Map<Long, com.example.data.WidgetStyleConfig>> = _widgetConfigs.asStateFlow()
+
+    private val _widgetPresets = MutableStateFlow<List<com.example.data.WidgetPreset>>(emptyList())
+    val widgetPresets: StateFlow<List<com.example.data.WidgetPreset>> = _widgetPresets.asStateFlow()
+
+    private val _customThemePresets = MutableStateFlow<List<com.example.data.ThemePreset>>(emptyList())
+    val customThemePresets: StateFlow<List<com.example.data.ThemePreset>> = _customThemePresets.asStateFlow()
+
+    private val _layoutProfiles = MutableStateFlow<List<com.example.data.LayoutProfile>>(emptyList())
+    val layoutProfiles: StateFlow<List<com.example.data.LayoutProfile>> = _layoutProfiles.asStateFlow()
+
+    private val _pinnedNotes = MutableStateFlow(listOf("", "", "", ""))
+    val pinnedNotes: StateFlow<List<String>> = _pinnedNotes.asStateFlow()
 
     private val _editingWidgetId = MutableStateFlow<Long?>(null)
     val editingWidgetId: StateFlow<Long?> = _editingWidgetId.asStateFlow()
@@ -154,18 +178,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _allApps = MutableStateFlow<List<AppInfo>>(emptyList())
     val allApps: StateFlow<List<AppInfo>> = _allApps.asStateFlow()
 
-    val appsByKey: StateFlow<Map<String, AppInfo>> = _allApps
-        .combine(MutableStateFlow(Unit)) { list, _ ->
-            buildMap {
-                list.forEach { app ->
-                    put(app.key, app)
-                    // Keep legacy pkg|userSerial alias so older Room rows continue to resolve seamlessly
-                    putIfAbsent("${app.packageName}|${app.userSerial}", app)
-                }
-            }
-        }
-        .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    private val _appsByKey = MutableStateFlow<Map<String, AppInfo>>(emptyMap())
+    val appsByKey: StateFlow<Map<String, AppInfo>> = _appsByKey.asStateFlow()
 
     private val _activeOverlay = MutableStateFlow(ActiveOverlay.NONE)
     val activeOverlay: StateFlow<ActiveOverlay> = _activeOverlay.asStateFlow()
@@ -206,7 +220,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _torchOn = MutableStateFlow(false)
     val torchOn: StateFlow<Boolean> = _torchOn.asStateFlow()
 
-    private val _batteryInfo = MutableStateFlow(SystemControlHelper.getBatteryInfo(context))
+    private val _batteryInfo = MutableStateFlow(0 to false)
     val batteryInfo: StateFlow<Pair<Int, Boolean>> = _batteryInfo.asStateFlow()
 
     private val _stopwatchRunning = MutableStateFlow(false)
@@ -284,43 +298,221 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
-        appLoader.registerPackageCallback(packageCallback)
-        viewModelScope.launch {
-            liveSystemMonitor.state.collect { st ->
-                _batteryInfo.value = st.batteryPct to st.isCharging
-                _torchOn.value = st.torchOn
-            }
+        viewModelScope.launch(Dispatchers.IO) {
+            startStartupAsync()
         }
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) { repository.ensureDefaultsSeeded() }
-                _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
-                val rawApps = withContext(Dispatchers.IO) { appLoader.loadInstalledApps(includeUsage = true) }
-                val apps = applyIconPackIfSelected(rawApps, settings.value.selectedIconPackPackage)
-                _allApps.value = apps
-                withContext(Dispatchers.IO) { repository.seedInitialAppsIfEmpty(apps) }
-                if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
-            }.onFailure { e ->
-                Log.e("LauncherViewModel", "Startup initialization error", e)
+    }
+
+    private fun recordStartupFailure(stage: String, throwable: Throwable) {
+        val msg = "$stage: ${throwable.message ?: throwable::class.java.simpleName}"
+        Log.d("LaunchStartup", msg, throwable)
+        _startupError.value = _startupError.value?.let { "$it\n$msg" } ?: msg
+    }
+
+    private suspend fun startStartupAsync() {
+        try {
+            // 1. Safe in-memory derived index
+            viewModelScope.launch(Dispatchers.Default) {
+                runCatching {
+                    _allApps.collect { list ->
+                        _appsByKey.value = buildMap {
+                            list.forEach { app ->
+                                put(app.key, app)
+                                putIfAbsent("${app.packageName}|${app.userSerial}", app)
+                            }
+                        }
+                    }
+                }.onFailure { recordStartupFailure("appsByKey", it) }
             }
-            refreshPermissions()
-            refreshWeather()
-            applyWallpaperColorsIfEnabled()
+
+            // 2. DataStore flows (each isolated so one error never blocks others)
+            runCatching {
+                val store = settingsStore
+                if (CrashLogger.needsServiceReset(context)) {
+                    LaunchServiceGuard.resetAll()
+                    runCatching {
+                        store.update { s ->
+                            val island = DynamicIslandSettings.fromJson(s.dynamicIslandJson).copy(enabled = false)
+                            s.copy(
+                                overlayPanelEnabled = false,
+                                navGesturesEnabled = false,
+                                dynamicIslandJson = island.toJson()
+                            )
+                        }
+                    }.onFailure { recordStartupFailure("serviceReset", it) }
+                    CrashLogger.clearServiceResetFlag(context)
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.settingsFlow
+                        .catch { recordStartupFailure("settingsFlow", it) }
+                        .collect { _settings.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.widgetConfigsFlow
+                        .catch { recordStartupFailure("widgetConfigsFlow", it) }
+                        .collect { _widgetConfigs.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.widgetPresetsFlow
+                        .catch { recordStartupFailure("widgetPresetsFlow", it) }
+                        .collect { _widgetPresets.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.themePresetsFlow
+                        .catch { recordStartupFailure("themePresetsFlow", it) }
+                        .collect { _customThemePresets.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.profilesFlow
+                        .catch { recordStartupFailure("profilesFlow", it) }
+                        .collect { _layoutProfiles.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    store.pinnedNotesFlow
+                        .catch { recordStartupFailure("pinnedNotesFlow", it) }
+                        .collect { _pinnedNotes.value = it }
+                }
+                // Wait briefly for initial settings snapshot before loading icon pack
+                runCatching { _settings.value = store.settingsFlow.first() }
+            }.onFailure { recordStartupFailure("settingsStore", it) }
+
+            runCatching {
+                val collector = collectorStorage
+                viewModelScope.launch(Dispatchers.IO) {
+                    collector.stickersFlow
+                        .catch { recordStartupFailure("stickersFlow", it) }
+                        .collect { _stickers.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    collector.placedFlow
+                        .catch { recordStartupFailure("placedFlow", it) }
+                        .collect { _placedStickers.value = it }
+                }
+            }.onFailure { recordStartupFailure("collectorStorage", it) }
+
+            runCatching {
+                val capture = captureStorage
+                viewModelScope.launch(Dispatchers.IO) {
+                    capture.capturesFlow
+                        .catch { recordStartupFailure("capturesFlow", it) }
+                        .collect { _captures.value = it }
+                }
+            }.onFailure { recordStartupFailure("captureStorage", it) }
+
+            // 3. Room database initialization, seeding & flow observation off main thread
+            runCatching {
+                val repo = repository
+                repo.ensureDefaultsSeeded()
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.homeItems
+                        .catch { recordStartupFailure("homeItems", it) }
+                        .collect { _homeItems.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.folders
+                        .catch { recordStartupFailure("folders", it) }
+                        .collect { _folders.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.widgets
+                        .catch { recordStartupFailure("widgets", it) }
+                        .collect { _widgets.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.controlTiles
+                        .catch { recordStartupFailure("controlTiles", it) }
+                        .collect { _controlTiles.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.todos
+                        .catch { recordStartupFailure("todos", it) }
+                        .collect { _todos.value = it }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.note
+                        .catch { recordStartupFailure("note", it) }
+                        .collect { _noteText.value = it?.content.orEmpty() }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.hiddenApps
+                        .catch { recordStartupFailure("hiddenApps", it) }
+                        .collect { list -> _hiddenAppKeys.value = list.map { it.appKey }.toSet() }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    repo.iconOverrides
+                        .catch { recordStartupFailure("iconOverrides", it) }
+                        .collect { list -> _iconOverrides.value = list.associate { it.appKey to it.overrideCode } }
+                }
+            }.onFailure { recordStartupFailure("roomDatabase", it) }
+
+            // 4. Live system state & battery
+            runCatching {
+                val monitor = liveSystemMonitor
+                monitorInitialized = true
+                viewModelScope.launch(Dispatchers.IO) {
+                    monitor.state.collect { st ->
+                        _liveSystemState.value = st
+                        _batteryInfo.value = st.batteryPct to st.isCharging
+                        _torchOn.value = st.torchOn
+                    }
+                }
+                monitor.refreshAll()
+            }.onFailure { recordStartupFailure("liveSystemMonitor", it) }
+
+            // 5. Installed apps, icons & package callback
+            runCatching {
+                appLoader.registerPackageCallback(packageCallback)
+                packageCallbackRegistered = true
+            }.onFailure { recordStartupFailure("packageCallback", it) }
+
+            runCatching {
+                _availableIconPacks.value = IconPackHelper.discoverIconPacks(context)
+            }.onFailure { recordStartupFailure("iconPacks", it) }
+
+            runCatching {
+                val rawApps = appLoader.loadInstalledApps(includeUsage = true)
+                val apps = applyIconPackIfSelected(rawApps, _settings.value.selectedIconPackPackage)
+                _allApps.value = apps
+                runCatching { repository.seedInitialAppsIfEmpty(apps) }
+                    .onFailure { recordStartupFailure("seedApps", it) }
+                if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
+            }.onFailure { recordStartupFailure("loadApps", it) }
+
+            // 6. Permissions, weather & wallpaper colors
+            runCatching { refreshPermissions() }.onFailure { recordStartupFailure("permissions", it) }
+            runCatching { refreshWeather() }.onFailure { recordStartupFailure("weather", it) }
+            runCatching { applyWallpaperColorsIfEnabled() }.onFailure { recordStartupFailure("wallpaperColors", it) }
+        } catch (t: Throwable) {
+            recordStartupFailure("startup", t)
+        } finally {
+            _isLoading.value = false
         }
     }
 
     fun startSystemMonitoring() {
-        liveSystemMonitor.start()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val monitor = liveSystemMonitor
+                monitorInitialized = true
+                monitor.start()
+            }.onFailure { recordStartupFailure("startSystemMonitoring", it) }
+        }
     }
 
     fun stopSystemMonitoring() {
-        liveSystemMonitor.stop()
+        if (monitorInitialized) {
+            runCatching { liveSystemMonitor.stop() }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
-        liveSystemMonitor.stop()
-        appLoader.unregisterPackageCallback(packageCallback)
+        if (monitorInitialized) {
+            runCatching { liveSystemMonitor.stop() }
+        }
+        if (packageCallbackRegistered) {
+            runCatching { appLoader.unregisterPackageCallback(packageCallback) }
+        }
         stopwatchJob?.cancel()
         contactSearchJob?.cancel()
     }
@@ -480,6 +672,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val st = liveSystemMonitor.state.value
         val perms = PermissionHelper.checkAll(context)
         val out = mutableListOf<Pair<String, String>>()
+        out.add("STARTUP STATE" to if (_isLoading.value) "LOADING" else "READY")
+        _startupError.value?.let { out.add("STARTUP ERROR" to "ERROR: ${it.take(120)}") }
         out.add("CRASH LOG" to if (CrashLogger.hasLastCrash(context)) "CRASH RECORDED" else "CLEAN")
         out.add("SERVICE: CONTROL PANEL" to ControlPanelOverlayManager.activeWindowMode.value)
         out.add("SERVICE: DYNAMIC ISLAND" to if (DynamicIslandOverlayService.isRunning.value) "RUNNING" else "STOPPED")
@@ -1312,6 +1506,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }.onFailure {
                 showMessage("Invalid backup file")
             }
+        }
+    }
+
+    class Factory(private val application: Application) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            if (modelClass.isAssignableFrom(LauncherViewModel::class.java)) {
+                return LauncherViewModel(application) as T
+            }
+            throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }
 }

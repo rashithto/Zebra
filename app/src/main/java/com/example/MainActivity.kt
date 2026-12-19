@@ -76,6 +76,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.HomeScreenActions
 import com.example.ui.screens.HomeScreenState
 import com.example.ui.screens.PermissionsOnboardingScreen
+import com.example.ui.screens.SafeModeScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WallpaperStudioScreen
 import com.example.ui.screens.WidgetEditorSheet
@@ -85,10 +86,11 @@ import com.example.ui.theme.LaunchTokens
 import kotlinx.coroutines.delay
 
 class MainActivity : FragmentActivity() {
-    private val viewModel: LauncherViewModel by viewModels()
-    private lateinit var appWidgetHost: AppWidgetHost
-    private lateinit var appWidgetManager: AppWidgetManager
+    private val viewModel: LauncherViewModel by viewModels { LauncherViewModel.Factory(application) }
+    private var appWidgetHost: AppWidgetHost? = null
+    private var appWidgetManager: AppWidgetManager? = null
     private var pendingAppWidgetId: Int = -1
+    private var inSafeMode: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,13 +98,33 @@ class MainActivity : FragmentActivity() {
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         )
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        runCatching { WindowCompat.setDecorFitsSystemWindows(window, false) }
 
-        appWidgetManager = AppWidgetManager.getInstance(this)
-        appWidgetHost = AppWidgetHost(this, APPWIDGET_HOST_ID)
-        DeviceTelemetryHelper.ensureStepCounterListening(this)
-        AwayTimeTracker.ensureRegistered(this)
-        PrivacyIndicatorHelper.ensureRegistered(this)
+        if (CrashLogger.shouldEnterSafeMode(this)) {
+            inSafeMode = true
+            LaunchServiceGuard.resetAll()
+            setContent {
+                val trace = remember { CrashLogger.readLastCrash(this@MainActivity).orEmpty() }
+                SafeModeScreen(
+                    stackTrace = trace,
+                    onResetAllData = {
+                        CrashLogger.resetAllAppData(this@MainActivity)
+                        restartApp()
+                    },
+                    onStartNormally = {
+                        CrashLogger.resetSafeMode(this@MainActivity)
+                        restartApp()
+                    }
+                )
+            }
+            return
+        }
+
+        appWidgetManager = runCatching { AppWidgetManager.getInstance(this) }.getOrNull()
+        appWidgetHost = runCatching { AppWidgetHost(this, APPWIDGET_HOST_ID) }.getOrNull()
+        runCatching { DeviceTelemetryHelper.ensureStepCounterListening(this) }
+        runCatching { AwayTimeTracker.ensureRegistered(this) }
+        runCatching { PrivacyIndicatorHelper.ensureRegistered(this) }
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -131,7 +153,9 @@ class MainActivity : FragmentActivity() {
             val parsedIsland = remember(settings.dynamicIslandJson) { DynamicIslandSettings.fromJson(settings.dynamicIslandJson) }
             LaunchedEffect(parsedIsland, settings.accentColorHex) {
                 DynamicIslandManager.updateAccentColor(settings.accentColorHex.toInt())
-                DynamicIslandManager.applySettings(this@MainActivity, parsedIsland)
+                if (LaunchServiceGuard.isDynamicIslandArmed()) {
+                    DynamicIslandManager.applySettings(this@MainActivity, parsedIsland)
+                }
             }
             LaunchedEffect(
                 settings.overlayPanelEnabled,
@@ -151,11 +175,16 @@ class MainActivity : FragmentActivity() {
                 settings.overlayPillTriggerEnabled,
                 settings.overlayHapticOnOpen
             ) {
-                ControlPanelOverlayManager.applySettings(this@MainActivity, settings)
-                DynamicIslandManager.syncOverlayService(this@MainActivity)
+                if (LaunchServiceGuard.isControlPanelArmed()) {
+                    ControlPanelOverlayManager.applySettings(this@MainActivity, settings)
+                }
+                if (LaunchServiceGuard.isDynamicIslandArmed()) {
+                    DynamicIslandManager.syncOverlayService(this@MainActivity)
+                }
             }
             LaunchedEffect(Unit) {
                 handleLaunchIntent(intent)
+                CrashLogger.markStartupSucceeded(this@MainActivity)
             }
             LaunchTheme(
                 themeMode = settings.themeMode,
@@ -186,21 +215,38 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun restartApp() {
+        val restartIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        } ?: Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        runCatching {
+            startActivity(restartIntent)
+            finish()
+        }.onFailure { recreate() }
+    }
+
     override fun onStart() {
         super.onStart()
-        runCatching { appWidgetHost.startListening() }
+        if (inSafeMode) return
+        runCatching { appWidgetHost?.startListening() }
         viewModel.startSystemMonitoring()
     }
 
     override fun onResume() {
         super.onResume()
-        PrivacyIndicatorHelper.refresh(this)
+        if (inSafeMode) return
+        runCatching { PrivacyIndicatorHelper.refresh(this) }
         viewModel.refreshPermissions()
-        ControlPanelOverlayManager.applySettings(this, viewModel.settings.value)
+        if (LaunchServiceGuard.isControlPanelArmed()) {
+            ControlPanelOverlayManager.applySettings(this, viewModel.settings.value)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (inSafeMode) return
         setIntent(intent)
         handleLaunchIntent(intent)
     }
@@ -214,12 +260,13 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (inSafeMode) return
         viewModel.stopSystemMonitoring()
-        runCatching { appWidgetHost.stopListening() }
+        runCatching { appWidgetHost?.stopListening() }
     }
 
     private fun pickSystemWidget(): Intent {
-        val id = runCatching { appWidgetHost.allocateAppWidgetId() }.getOrDefault(-1)
+        val id = runCatching { appWidgetHost?.allocateAppWidgetId() }.getOrNull() ?: -1
         pendingAppWidgetId = id
         if (id == -1) return Intent()
         return Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply {
@@ -231,7 +278,7 @@ class MainActivity : FragmentActivity() {
         val id = data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingAppWidgetId)
             ?: pendingAppWidgetId
         if (resultCode == RESULT_OK && id != -1) {
-            val info = runCatching { appWidgetManager.getAppWidgetInfo(id) }.getOrNull()
+            val info = runCatching { appWidgetManager?.getAppWidgetInfo(id) }.getOrNull()
             if (info?.configure != null) {
                 // Bind is complete; add directly and let user see/configure via system
                 viewModel.addAndroidWidget(id)
@@ -239,7 +286,7 @@ class MainActivity : FragmentActivity() {
                 viewModel.addAndroidWidget(id)
             }
         } else if (id != -1) {
-            runCatching { appWidgetHost.deleteAppWidgetId(id) }
+            runCatching { appWidgetHost?.deleteAppWidgetId(id) }
         }
         pendingAppWidgetId = -1
     }
@@ -253,7 +300,7 @@ class MainActivity : FragmentActivity() {
 private fun LaunchRoot(
     activity: MainActivity,
     viewModel: LauncherViewModel,
-    appWidgetHost: AppWidgetHost,
+    appWidgetHost: AppWidgetHost?,
     onAllocateAndPickWidget: () -> Intent
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()

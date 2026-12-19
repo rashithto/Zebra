@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import com.example.LaunchServiceGuard
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -141,11 +142,13 @@ object ControlPanelOverlayManager {
     fun applySettings(context: Context, settings: LauncherSettings) {
         cachedSettings = settings
         val appCtx = context.applicationContext
-        if (settings.overlayPanelEnabled && canShowOverlay(appCtx)) {
+        if (settings.overlayPanelEnabled && LaunchServiceGuard.isControlPanelArmed() && canShowOverlay(appCtx)) {
             startService(appCtx)
             activeService?.onSettingsUpdated(settings)
         } else {
-            if (settings.overlayPanelEnabled && !canShowOverlay(appCtx)) {
+            if (settings.overlayPanelEnabled && !LaunchServiceGuard.isControlPanelArmed()) {
+                Log.d(TAG, "Control Panel overlay not armed this session; waiting for user toggle in Settings")
+            } else if (settings.overlayPanelEnabled && !canShowOverlay(appCtx)) {
                 Log.d(TAG, "Overlay master switch is ON but neither Accessibility nor Overlay permission is granted")
             }
             stopService(appCtx)
@@ -177,7 +180,7 @@ object ControlPanelOverlayManager {
     fun onAccessibilityStateChanged(context: Context, connected: Boolean) {
         Log.d(TAG, "Accessibility state changed: connected=$connected")
         activeService?.reattachForWindowModeChange()
-        if (connected && cachedSettings.overlayPanelEnabled) {
+        if (connected && cachedSettings.overlayPanelEnabled && LaunchServiceGuard.isControlPanelArmed()) {
             startService(context.applicationContext)
         }
     }

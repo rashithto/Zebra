@@ -70,16 +70,20 @@ data class LiveSystemState(
  */
 class LiveSystemStateMonitor(context: Context) {
     private val appContext = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val _state = MutableStateFlow(readSnapshot())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val _state = MutableStateFlow(LiveSystemState())
     val state: StateFlow<LiveSystemState> = _state.asStateFlow()
 
     @Volatile
     private var started = false
     private var torchCameraId: String? = null
 
-    private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    private val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+    private val connectivityManager by lazy {
+        runCatching { appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }.getOrNull()
+    }
+    private val cameraManager by lazy {
+        runCatching { appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager }.getOrNull()
+    }
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -153,8 +157,9 @@ class LiveSystemStateMonitor(context: Context) {
         }
         started = true
         torchCameraId = runCatching {
-            cameraManager?.cameraIdList?.firstOrNull { id ->
-                cameraManager.getCameraCharacteristics(id)
+            val cm = cameraManager ?: return@runCatching null
+            cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id)
                     .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             }
         }.getOrNull()
@@ -214,10 +219,14 @@ class LiveSystemStateMonitor(context: Context) {
     }
 
     fun refreshAll() {
-        _state.value = readSnapshot().copy(torchOn = _state.value.torchOn)
+        runCatching {
+            _state.value = readSnapshot(currentTorchOn = _state.value.torchOn)
+        }.onFailure { err ->
+            Log.d("LaunchState", "refreshAll failed: ${err.message}")
+        }
     }
 
-    private fun readSnapshot(): LiveSystemState {
+    private fun readSnapshot(currentTorchOn: Boolean = false): LiveSystemState {
         val batteryIntent = runCatching {
             appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
@@ -240,7 +249,7 @@ class LiveSystemStateMonitor(context: Context) {
             dndEnabled = SystemControlHelper.isDndEnabled(appContext),
             autoRotateOn = SystemControlHelper.isAutoRotateOn(appContext),
             batterySaverOn = SystemControlHelper.isBatterySaverOn(appContext),
-            torchOn = _state.value.torchOn,
+            torchOn = currentTorchOn,
             ringerMode = SystemControlHelper.getRingerMode(appContext),
             brightnessFraction = SystemControlHelper.getBrightnessFraction(appContext),
             volumeFraction = SystemControlHelper.getVolumeFraction(appContext)
