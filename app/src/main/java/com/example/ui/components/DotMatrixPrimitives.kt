@@ -148,11 +148,11 @@ fun DotMatrixText(
         val charW = colsPerChar * dPx + (colsPerChar - 1) * gapPx
 
         upper.forEachIndexed { idx, ch ->
-            val glyph = DOT_GLYPHS[ch] ?: DOT_GLYPHS[' ']!!
+            val glyph: Array<String> = DOT_GLYPHS[ch] ?: DOT_GLYPHS[' '] ?: Array(rows) { " ".repeat(colsPerChar) }
             val baseX = idx * (charW + cGapPx)
             val active = if (idx in accentCharIndices) accentColor else color
             for (row in 0 until rows) {
-                val line = glyph[row]
+                val line = glyph.getOrNull(row) ?: continue
                 for (col in 0 until colsPerChar) {
                     val isOn = line[col] == '#'
                     if (isOn || inactiveColor.alpha > 0f) {

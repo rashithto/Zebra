@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.CrashLogger
 import com.example.data.ActiveOverlay
 import com.example.data.AppInfo
 import com.example.data.EdgeStripWidth
@@ -112,6 +119,8 @@ fun SettingsScreen(
     var cityDraft by remember(settings.weatherCity) { mutableStateOf(settings.weatherCity) }
     var versionTapCount by remember { mutableStateOf(0) }
     var selfCheckReport by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var lastCrash by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
+    var copiedCrash by remember { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -596,7 +605,10 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             backgroundColor = palette.elevated,
                             cornerRadius = 18.dp,
-                            onClick = { exportBackupLauncher.launch("launch-backup.json") }
+                            onClick = {
+                                runCatching { exportBackupLauncher.launch("launch-backup.json") }
+                                    .onFailure { onShowMessage("File picker unavailable") }
+                            }
                         ) {
                             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                                 Icon(Icons.Outlined.Upload, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
@@ -608,7 +620,10 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             backgroundColor = palette.elevated,
                             cornerRadius = 18.dp,
-                            onClick = { importJsonLauncher.launch(arrayOf("application/json", "*/*")) }
+                            onClick = {
+                                runCatching { importJsonLauncher.launch(arrayOf("application/json", "*/*")) }
+                                    .onFailure { onShowMessage("File picker unavailable") }
+                            }
                         ) {
                             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                                 Icon(Icons.Outlined.Download, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
@@ -618,13 +633,125 @@ fun SettingsScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        MonoPillChip("Export Theme", selected = false, onClick = { exportThemeLauncher.launch("launch-theme.json") }, modifier = Modifier.weight(1f))
-                        MonoPillChip("Import Theme", selected = false, onClick = { importJsonLauncher.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f))
+                        MonoPillChip(
+                            "Export Theme",
+                            selected = false,
+                            onClick = {
+                                runCatching { exportThemeLauncher.launch("launch-theme.json") }
+                                    .onFailure { onShowMessage("File picker unavailable") }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        MonoPillChip(
+                            "Import Theme",
+                            selected = false,
+                            onClick = {
+                                runCatching { importJsonLauncher.launch(arrayOf("application/json", "*/*")) }
+                                    .onFailure { onShowMessage("File picker unavailable") }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
             if (settings.developerSectionUnlocked) {
                 SectionHeader("DEVELOPER", accentDot = true)
+                val crashText = lastCrash
+                if (crashText != null) {
+                    FlatCard(
+                        cornerRadius = 26.dp,
+                        borderColor = palette.accent,
+                        modifier = Modifier.fillMaxWidth().testTag("last_crash_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                )
+                                Text(
+                                    text = "Launch crashed last time",
+                                    fontFamily = GeistFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    color = palette.onSurface
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.elevated)
+                                    .verticalScroll(rememberScrollState())
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(12.dp)
+                            ) {
+                                Text(
+                                    text = crashText,
+                                    fontFamily = GeistMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    color = palette.onSurface
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                MonoPillChip(
+                                    label = if (copiedCrash) "Copied" else "Copy",
+                                    selected = copiedCrash,
+                                    useAccent = copiedCrash,
+                                    onClick = {
+                                        runCatching {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Launch crash", crashText))
+                                            copiedCrash = true
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("copy_crash_button")
+                                )
+                                MonoPillChip(
+                                    label = "Share",
+                                    selected = false,
+                                    onClick = {
+                                        runCatching {
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, "Launch crash report")
+                                                putExtra(Intent.EXTRA_TEXT, crashText)
+                                            }
+                                            context.startActivity(
+                                                Intent.createChooser(share, "Share crash report")
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("share_crash_button")
+                                )
+                                MonoPillChip(
+                                    label = "Clear",
+                                    selected = false,
+                                    onClick = {
+                                        CrashLogger.clearLastCrash(context)
+                                        lastCrash = null
+                                        copiedCrash = false
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("clear_crash_button")
+                                )
+                            }
+                        }
+                    }
+                }
                 FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SettingSwitchRow(
@@ -668,6 +795,13 @@ fun SettingsScreen(
                                     color = palette.accent
                                 )
                                 selfCheckReport.forEach { (label, value) ->
+                                    val needsAttention = value.startsWith("MISSING", ignoreCase = true) ||
+                                        value.startsWith("DENIED", ignoreCase = true) ||
+                                        value.startsWith("ERROR", ignoreCase = true) ||
+                                        value.startsWith("STOPPED", ignoreCase = true) ||
+                                        value.equals("OFF", ignoreCase = true) ||
+                                        value.startsWith("DISCONNECTED", ignoreCase = true) ||
+                                        value.startsWith("CRASH", ignoreCase = true)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -684,11 +818,7 @@ fun SettingsScreen(
                                             text = value,
                                             fontFamily = GeistMonoFontFamily,
                                             fontSize = 10.sp,
-                                            color = if (value.startsWith("MISSING", ignoreCase = true) || value.startsWith("DENIED", ignoreCase = true) || value.startsWith("ERROR", ignoreCase = true)) {
-                                                palette.accent
-                                            } else {
-                                                palette.onSurface
-                                            },
+                                            color = if (needsAttention) palette.accent else palette.onSurface,
                                             modifier = Modifier.weight(0.55f)
                                         )
                                     }
@@ -1151,17 +1281,19 @@ fun PermissionsOnboardingScreen(
                         borderColor = if (item.granted) palette.outline else palette.outline,
                         onClick = {
                             when (item.kind) {
-                                PermissionKind.CONTACTS -> contactsLauncher.launch(Manifest.permission.READ_CONTACTS)
-                                PermissionKind.LOCATION -> locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                                PermissionKind.MICROPHONE -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                PermissionKind.CONTACTS -> runCatching { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) }
+                                PermissionKind.LOCATION -> runCatching { locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }
+                                PermissionKind.MICROPHONE -> runCatching { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                                 PermissionKind.BLUETOOTH -> {
                                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                                        btLauncher.launch(
-                                            arrayOf(
-                                                Manifest.permission.BLUETOOTH_CONNECT,
-                                                Manifest.permission.BLUETOOTH_SCAN
+                                        runCatching {
+                                            btLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.BLUETOOTH_CONNECT,
+                                                    Manifest.permission.BLUETOOTH_SCAN
+                                                )
                                             )
-                                        )
+                                        }
                                     } else {
                                         onRefresh()
                                     }

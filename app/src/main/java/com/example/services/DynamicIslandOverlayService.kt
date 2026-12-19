@@ -2,6 +2,7 @@ package com.example.services
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -24,6 +26,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -31,6 +35,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import com.example.MainActivity
 import com.example.R
@@ -43,6 +48,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -56,11 +64,12 @@ import kotlin.math.sin
 class DynamicIslandOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private lateinit var windowManager: WindowManager
+    private var windowManager: WindowManager? = null
     private var pillView: IslandPillView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var chargingHideRunnable: Runnable? = null
+    private var batteryReceiverRegistered = false
     private var screenReceiverRegistered = false
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -105,12 +114,18 @@ class DynamicIslandOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!PermissionHelper.hasOverlayPermission(this)) {
+        startForegroundSafe()
+        if (!PermissionHelper.hasOverlayPermission(this) || !Settings.canDrawOverlays(this)) {
             stopSelf()
             return
         }
-        startForegroundSafe()
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm == null) {
+            stopSelf()
+            return
+        }
+        windowManager = wm
+        _isRunning.value = true
         attachPillView()
 
         val filter = IntentFilter().apply {
@@ -118,14 +133,31 @@ class DynamicIslandOverlayService : Service() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
         }
-        runCatching { registerReceiver(batteryReceiver, filter) }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                batteryReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            batteryReceiverRegistered = true
+        }.onFailure {
+            Log.w(TAG, "Failed registering battery receiver: ${it.message}")
+        }
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
         }
         runCatching {
-            registerReceiver(screenReceiver, screenFilter)
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                screenFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             screenReceiverRegistered = true
+        }.onFailure {
+            Log.w(TAG, "Failed registering screen receiver: ${it.message}")
         }
 
         scope.launch {
@@ -141,6 +173,7 @@ class DynamicIslandOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafe()
         if (!PermissionHelper.hasOverlayPermission(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -155,14 +188,29 @@ class DynamicIslandOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        _isRunning.value = false
         chargingHideRunnable?.let { mainHandler.removeCallbacks(it) }
-        runCatching { unregisterReceiver(batteryReceiver) }
+        if (batteryReceiverRegistered) {
+            runCatching { unregisterReceiver(batteryReceiver) }
+            batteryReceiverRegistered = false
+        }
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenReceiver) }
             screenReceiverRegistered = false
         }
-        pillView?.let { runCatching { windowManager.removeView(it) } }
+        val view = pillView
+        val wm = windowManager
+        if (view != null && wm != null && view.isAttachedToWindow) {
+            try {
+                wm.removeView(view)
+            } catch (e: IllegalStateException) {
+                Log.d(TAG, "Island removeView skipped: ${e.message}")
+            } catch (e: Exception) {
+                Log.d(TAG, "Island removeView failed: ${e.message}")
+            }
+        }
         pillView = null
+        windowManager = null
         scope.cancel()
     }
 
@@ -174,31 +222,45 @@ class DynamicIslandOverlayService : Service() {
     }
 
     private fun startForegroundSafe() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "launch_dynamic_island"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    channelId,
-                    getString(R.string.dynamic_island_channel_name),
-                    NotificationManager.IMPORTANCE_MIN
-                ).apply { setShowBadge(false) }
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = "launch_dynamic_island"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        channelId,
+                        getString(R.string.dynamic_island_channel_name),
+                        NotificationManager.IMPORTANCE_MIN
+                    ).apply { setShowBadge(false) }
+                )
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
             )
+            val notif = NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(getString(R.string.dynamic_island_notification_title))
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setOngoing(true)
+                .setContentIntent(pi)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(1099, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(1099, notif)
+            }
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "Dynamic Island FGS not allowed: ${e.message}")
+            } else if (e is SecurityException) {
+                Log.w(TAG, "Dynamic Island FGS security error: ${e.message}")
+            } else {
+                Log.w(TAG, "Dynamic Island startForeground failed: ${e.message}")
+            }
         }
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val notif = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(getString(R.string.dynamic_island_notification_title))
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setOngoing(true)
-            .setContentIntent(pi)
-            .build()
-        runCatching { startForeground(1099, notif) }
     }
 
     private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
@@ -255,9 +317,28 @@ class DynamicIslandOverlayService : Service() {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = dp(10f)
         }
+        val wm = windowManager ?: return
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "Cannot attach Dynamic Island: canDrawOverlays is false")
+            return
+        }
         pillView = view
         layoutParams = lp
-        runCatching { windowManager.addView(view, lp) }
+        try {
+            wm.addView(view, lp)
+        } catch (e: WindowManager.BadTokenException) {
+            Log.w(TAG, "BadTokenException adding Dynamic Island: ${e.message}")
+            pillView = null
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "IllegalStateException adding Dynamic Island: ${e.message}")
+            pillView = null
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException adding Dynamic Island: ${e.message}")
+            pillView = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed adding Dynamic Island: ${e.message}")
+            pillView = null
+        }
     }
 
     private fun handleTap(act: IslandActivity) {
@@ -274,9 +355,11 @@ class DynamicIslandOverlayService : Service() {
         }
         val pkg = act.packageName
         if (!pkg.isNullOrBlank()) {
-            val launch = packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val launch = runCatching {
+                packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }.getOrNull()
             if (launch != null) {
                 runCatching { startActivity(launch) }
                 DynamicIslandManager.setExpanded(false)
@@ -326,7 +409,9 @@ class DynamicIslandOverlayService : Service() {
             IslandSnapPosition.RIGHT -> Gravity.TOP or Gravity.END
         }
         lp.x = if (settings.snapPosition == IslandSnapPosition.CENTER) 0 else dp(12f)
-        runCatching { windowManager.updateViewLayout(view, lp) }
+        if (view.isAttachedToWindow) {
+            runCatching { windowManager?.updateViewLayout(view, lp) }
+        }
     }
 
     private fun tickHaptic() {
@@ -343,8 +428,12 @@ class DynamicIslandOverlayService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private class IslandPillView(context: Context) : View(context) {
-        private val dotoFont: Typeface = ResourcesCompat.getFont(context, R.font.doto) ?: Typeface.MONOSPACE
-        private val geistFont: Typeface = ResourcesCompat.getFont(context, R.font.geist) ?: Typeface.SANS_SERIF
+        private val dotoFont: Typeface = runCatching {
+            ResourcesCompat.getFont(context, R.font.doto)
+        }.getOrNull() ?: Typeface.MONOSPACE
+        private val geistFont: Typeface = runCatching {
+            ResourcesCompat.getFont(context, R.font.geist)
+        }.getOrNull() ?: Typeface.SANS_SERIF
 
         private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -441,7 +530,7 @@ class DynamicIslandOverlayService : Service() {
                 duration = (290f / animSpeed).toLong().coerceIn(140L, 480L)
                 interpolator = OvershootInterpolator(0.9f)
                 addUpdateListener {
-                    expandProgress = it.animatedValue as Float
+                    expandProgress = it.animatedValue as? Float ?: return@addUpdateListener
                     invalidate()
                 }
                 start()
@@ -649,5 +738,11 @@ class DynamicIslandOverlayService : Service() {
                 }
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "DynamicIsland"
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     }
 }

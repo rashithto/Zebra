@@ -38,25 +38,21 @@ object DeviceTelemetryHelper {
         val storageTotalGb = totalBytes / (1024f * 1024f * 1024f)
         val storageUsedGb = (totalBytes - availBytes).coerceAtLeast(0L) / (1024f * 1024f * 1024f)
 
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val mi = ActivityManager.MemoryInfo()
-        runCatching { am.getMemoryInfo(mi) }
+        runCatching { am?.getMemoryInfo(mi) }
         val ramTotalGb = mi.totalMem / (1024f * 1024f * 1024f)
         val ramUsedGb = (mi.totalMem - mi.availMem).coerceAtLeast(0L) / (1024f * 1024f * 1024f)
         return SystemUsage(storageUsedGb, storageTotalGb, ramUsedGb, ramTotalGb)
     }
 
     fun getConnectedBluetoothNames(context: Context): List<String> {
-        val hasPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.BLUETOOTH_CONNECT
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasPerm) return emptyList()
+        if (!PermissionHelper.hasBluetooth(context)) return emptyList()
         return runCatching {
-            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return emptyList()
             val adapter: BluetoothAdapter = bm.adapter ?: return emptyList()
             @Suppress("MissingPermission")
-            adapter.bondedDevices?.take(3)?.mapNotNull { d -> d.name?.takeIf { it.isNotBlank() } }.orEmpty()
+            adapter.bondedDevices?.take(3)?.mapNotNull { d -> runCatching { d.name }.getOrNull()?.takeIf { it.isNotBlank() } }.orEmpty()
         }.getOrDefault(emptyList())
     }
 
@@ -66,7 +62,7 @@ object DeviceTelemetryHelper {
 
     fun ensureStepCounterListening(context: Context) {
         if (stepListenerRegistered) return
-        val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
         val sensor = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) ?: return
         runCatching {
             sm.registerListener(

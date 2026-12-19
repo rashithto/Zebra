@@ -202,7 +202,7 @@ fun WallpaperStudioScreen(
                 FlatCard(
                     cornerRadius = 50.dp,
                     onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        runCatching { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                     },
                     modifier = Modifier.weight(1f).height(52.dp)
                 ) {

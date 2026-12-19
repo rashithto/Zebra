@@ -48,30 +48,37 @@ object IconPackHelper {
         val map = mutableMapOf<String, String>()
         runCatching {
             val xmlId = res.getIdentifier("appfilter", "xml", packPackage)
-            val parser: XmlPullParser = if (xmlId != 0) {
-                res.getXml(xmlId)
-            } else {
-                val stream = res.assets.open("appfilter.xml")
-                android.util.Xml.newPullParser().apply { setInput(stream, "UTF-8") }
-            }
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name == "item") {
-                    val component = parser.getAttributeValue(null, "component")
-                    val drawable = parser.getAttributeValue(null, "drawable")
-                    if (!component.isNullOrBlank() && !drawable.isNullOrBlank()) {
-                        // ComponentInfo{pkg/activity} -> pkg
-                        val pkg = component.removePrefix("ComponentInfo{").substringBefore("/").trim()
-                        if (pkg.isNotEmpty()) {
-                            map[component] = drawable
-                            map.putIfAbsent(pkg, drawable)
-                        }
-                    }
+            if (xmlId != 0) {
+                res.getXml(xmlId).use { parser ->
+                    parseAppFilter(parser, map)
                 }
-                event = parser.next()
+            } else {
+                res.assets.open("appfilter.xml").use { stream ->
+                    val parser = android.util.Xml.newPullParser().apply { setInput(stream, "UTF-8") }
+                    parseAppFilter(parser, map)
+                }
             }
         }
         return map
+    }
+
+    private fun parseAppFilter(parser: XmlPullParser, map: MutableMap<String, String>) {
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && parser.name == "item") {
+                val component = parser.getAttributeValue(null, "component")
+                val drawable = parser.getAttributeValue(null, "drawable")
+                if (!component.isNullOrBlank() && !drawable.isNullOrBlank()) {
+                    // ComponentInfo{pkg/activity} -> pkg
+                    val pkg = component.removePrefix("ComponentInfo{").substringBefore("/").trim()
+                    if (pkg.isNotEmpty()) {
+                        map[component] = drawable
+                        map.putIfAbsent(pkg, drawable)
+                    }
+                }
+            }
+            event = parser.next()
+        }
     }
 
     fun loadPackIconBitmap(

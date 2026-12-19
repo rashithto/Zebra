@@ -768,14 +768,14 @@ fun CustomizationScreen(
                         }
                         SectionHeader("WHOLE SETUP TRANSFER")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            FlatCard(modifier = Modifier.weight(1f), onClick = { exportAllLauncher.launch("launch-full-setup.json") }) {
+                            FlatCard(modifier = Modifier.weight(1f), onClick = { runCatching { exportAllLauncher.launch("launch-full-setup.json") } }) {
                                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                                     Icon(Icons.Outlined.Upload, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("EXPORT ALL", style = MaterialTheme.typography.labelMedium, color = palette.onSurface)
                                 }
                             }
-                            FlatCard(modifier = Modifier.weight(1f), onClick = { importAllLauncher.launch(arrayOf("application/json", "*/*")) }) {
+                            FlatCard(modifier = Modifier.weight(1f), onClick = { runCatching { importAllLauncher.launch(arrayOf("application/json", "*/*")) } }) {
                                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                                     Icon(Icons.Outlined.Download, contentDescription = null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))

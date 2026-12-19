@@ -42,11 +42,15 @@ import com.example.data.CollectorSticker
 import com.example.data.CollectorStorage
 import com.example.data.PlacedSticker
 import com.example.data.StickerCropShape
+import com.example.CrashLogger
 import com.example.services.AppLoader
 import com.example.services.AwayTimeState
 import com.example.services.AwayTimeTracker
+import com.example.services.ControlPanelOverlayManager
+import com.example.services.DynamicIslandOverlayService
 import com.example.services.IconPackHelper
 import com.example.services.IconPackInfo
+import com.example.services.LaunchAccessibilityService
 import com.example.services.LaunchNotificationListenerService
 import com.example.services.LiveSystemState
 import com.example.services.LiveSystemStateMonitor
@@ -288,12 +292,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         }
         viewModelScope.launch {
-            repository.ensureDefaultsSeeded()
-            _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
-            val apps = applyIconPackIfSelected(appLoader.loadInstalledApps(includeUsage = true), settings.value.selectedIconPackPackage)
-            _allApps.value = apps
-            repository.seedInitialAppsIfEmpty(apps)
-            if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
+            runCatching {
+                withContext(Dispatchers.IO) { repository.ensureDefaultsSeeded() }
+                _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
+                val rawApps = withContext(Dispatchers.IO) { appLoader.loadInstalledApps(includeUsage = true) }
+                val apps = applyIconPackIfSelected(rawApps, settings.value.selectedIconPackPackage)
+                _allApps.value = apps
+                withContext(Dispatchers.IO) { repository.seedInitialAppsIfEmpty(apps) }
+                if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
+            }.onFailure { e ->
+                Log.e("LauncherViewModel", "Startup initialization error", e)
+            }
             refreshPermissions()
             refreshWeather()
             applyWallpaperColorsIfEnabled()
@@ -318,11 +327,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun reloadApps() {
         viewModelScope.launch {
-            _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
-            val raw = appLoader.loadInstalledApps(includeUsage = true)
-            _allApps.value = applyIconPackIfSelected(raw, settings.value.selectedIconPackPackage)
-            if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
-            liveSystemMonitor.refreshAll()
+            runCatching {
+                _availableIconPacks.value = withContext(Dispatchers.IO) { IconPackHelper.discoverIconPacks(context) }
+                val raw = withContext(Dispatchers.IO) { appLoader.loadInstalledApps(includeUsage = true) }
+                _allApps.value = applyIconPackIfSelected(raw, settings.value.selectedIconPackPackage)
+                if (appLoader.lastLoadSummary.isNotBlank()) Log.d("LaunchIcons", appLoader.lastLoadSummary)
+                liveSystemMonitor.refreshAll()
+            }.onFailure { e ->
+                Log.e("LauncherViewModel", "reloadApps failed", e)
+            }
         }
     }
 
@@ -333,10 +346,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private suspend fun applyIconPackIfSelected(apps: List<AppInfo>, packPkg: String?): List<AppInfo> {
         if (packPkg.isNullOrBlank()) return apps
         return withContext(Dispatchers.IO) {
-            val iconMap = IconPackHelper.loadIconMap(context, packPkg)
+            val iconMap = runCatching { IconPackHelper.loadIconMap(context, packPkg) }.getOrDefault(emptyMap())
             if (iconMap.isEmpty()) return@withContext apps
             apps.map { app ->
-                val bmp = IconPackHelper.loadPackIconBitmap(context, packPkg, iconMap, app.packageName, app.activityName)
+                val bmp = runCatching {
+                    IconPackHelper.loadPackIconBitmap(context, packPkg, iconMap, app.packageName, app.activityName)
+                }.getOrNull()
                 if (bmp != null) {
                     app.copy(icon = bmp, monochromeGlyph = appLoader.extractGlyphFromBitmap(bmp, 128))
                 } else app
@@ -347,10 +362,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun setIconPack(packPkg: String?) {
         updateSettings { it.copy(selectedIconPackPackage = packPkg) }
         viewModelScope.launch {
-            PreRenderedIconCache.clear()
-            val raw = appLoader.loadInstalledApps(includeUsage = true)
-            _allApps.value = applyIconPackIfSelected(raw, packPkg)
-            Log.d("LaunchIcons", if (packPkg == null) "Default icons restored" else "Icon pack applied: $packPkg")
+            runCatching {
+                PreRenderedIconCache.clear()
+                val raw = withContext(Dispatchers.IO) { appLoader.loadInstalledApps(includeUsage = true) }
+                _allApps.value = applyIconPackIfSelected(raw, packPkg)
+                Log.d("LaunchIcons", if (packPkg == null) "Default icons restored" else "Icon pack applied: $packPkg")
+            }.onFailure { e ->
+                Log.e("LauncherViewModel", "setIconPack failed", e)
+            }
         }
     }
 
@@ -358,14 +377,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (!forceEnable && settings.value.performanceMode) return
         val enabled = forceEnable || settings.value.wallpaperColorsEnabled
         if (!enabled) return
-        val result = WallpaperColorExtractor.extract(context)
-        if (result != null) {
-            updateSettings {
-                it.copy(
-                    wallpaperColorsEnabled = true,
-                    accentColorHex = result.accentHex,
-                    iconTintColorHex = result.tintHex
-                )
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { WallpaperColorExtractor.extract(context) }.getOrNull()
+            if (result != null) {
+                updateSettings {
+                    it.copy(
+                        wallpaperColorsEnabled = true,
+                        accentColorHex = result.accentHex,
+                        iconTintColorHex = result.tintHex
+                    )
+                }
             }
         }
     }
@@ -459,6 +480,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val st = liveSystemMonitor.state.value
         val perms = PermissionHelper.checkAll(context)
         val out = mutableListOf<Pair<String, String>>()
+        out.add("CRASH LOG" to if (CrashLogger.hasLastCrash(context)) "CRASH RECORDED" else "CLEAN")
+        out.add("SERVICE: CONTROL PANEL" to ControlPanelOverlayManager.activeWindowMode.value)
+        out.add("SERVICE: DYNAMIC ISLAND" to if (DynamicIslandOverlayService.isRunning.value) "RUNNING" else "STOPPED")
+        out.add("SERVICE: ACCESSIBILITY" to if (LaunchAccessibilityService.isAvailable()) "CONNECTED" else "DISCONNECTED")
+        out.add("SERVICE: NOTIF LISTENER" to if (LaunchNotificationListenerService.isConnected.value) "CONNECTED (${notificationsList.value.size})" else "DISCONNECTED")
+        out.add("SERVICE: AWAY TIME" to "TRACKER (DATASTORE)")
         out.add("LOADED APPS" to "${_allApps.value.size} (${_allApps.value.count { it.isWorkProfile }} work)")
         out.add("ICON SUMMARY" to appLoader.lastLoadSummary.ifBlank { "Pending" })
         out.add("BATTERY (LIVE)" to "${st.batteryPct}% · ${if (st.isCharging) "CHARGING" else "DISCHARGING"}")
@@ -482,7 +509,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         out.add("RINGER" to st.ringerLabel.uppercase())
         out.add("BRIGHTNESS" to "${(st.brightnessFraction * 100).toInt()}%")
         out.add("VOLUME" to "${(st.volumeFraction * 100).toInt()}%")
-        out.add("NOTIF LISTENER" to if (LaunchNotificationListenerService.isConnected.value) "CONNECTED (${notificationsList.value.size})" else "DISCONNECTED")
         perms.forEach { p ->
             out.add("PERM: ${p.kind.title.uppercase()}" to if (p.granted) "GRANTED" else "MISSING")
         }

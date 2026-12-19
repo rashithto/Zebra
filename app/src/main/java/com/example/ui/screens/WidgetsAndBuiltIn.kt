@@ -330,8 +330,16 @@ fun WidgetContainerCard(
                 if (host != null && info != null) {
                     AndroidView(
                         factory = { ctx ->
-                            host.createView(ctx, widget.appWidgetId, info).apply {
-                                setAppWidget(widget.appWidgetId, info)
+                            runCatching {
+                                host.createView(ctx, widget.appWidgetId, info).apply {
+                                    setAppWidget(widget.appWidgetId, info)
+                                }
+                            }.getOrElse {
+                                android.widget.TextView(ctx).apply {
+                                    text = "Widget unavailable"
+                                    gravity = android.view.Gravity.CENTER
+                                    setTextColor(android.graphics.Color.GRAY)
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxSize().padding(6.dp)

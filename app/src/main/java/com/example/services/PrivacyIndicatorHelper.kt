@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
 data class PrivacyState(
@@ -30,7 +31,7 @@ object PrivacyIndicatorHelper {
     val state: StateFlow<PrivacyState> = _state.asStateFlow()
 
     private var registered = false
-    private val unavailableCameras = mutableSetOf<String>()
+    private val unavailableCameras = ConcurrentHashMap.newKeySet<String>()
 
     fun ensureRegistered(context: Context) {
         if (registered) return
@@ -38,7 +39,7 @@ object PrivacyIndicatorHelper {
         val appCtx = context.applicationContext
 
         runCatching {
-            val cm = appCtx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cm = appCtx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching
             cm.registerAvailabilityCallback(object : CameraManager.AvailabilityCallback() {
                 override fun onCameraAvailable(cameraId: String) {
                     unavailableCameras.remove(cameraId)
@@ -58,13 +59,13 @@ object PrivacyIndicatorHelper {
     fun refresh(context: Context) {
         val mic = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                am.activeRecordingConfigurations.isNotEmpty()
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.activeRecordingConfigurations?.isNotEmpty() == true
             } else false
         }.getOrDefault(false)
 
         val loc = runCatching {
-            val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return@runCatching false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 lm.isLocationEnabled
             } else {

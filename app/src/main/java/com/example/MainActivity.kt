@@ -117,14 +117,16 @@ class MainActivity : FragmentActivity() {
                 }
             }
             LaunchedEffect(settings.hideStatusBar, settings.hideNavBar, resolvedDark) {
-                val controller = WindowCompat.getInsetsController(window, window.decorView)
-                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.isAppearanceLightStatusBars = !resolvedDark
-                controller.isAppearanceLightNavigationBars = !resolvedDark
-                if (settings.hideStatusBar) controller.hide(WindowInsetsCompat.Type.statusBars())
-                else controller.show(WindowInsetsCompat.Type.statusBars())
-                if (settings.hideNavBar) controller.hide(WindowInsetsCompat.Type.navigationBars())
-                else controller.show(WindowInsetsCompat.Type.navigationBars())
+                runCatching {
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.isAppearanceLightStatusBars = !resolvedDark
+                    controller.isAppearanceLightNavigationBars = !resolvedDark
+                    if (settings.hideStatusBar) controller.hide(WindowInsetsCompat.Type.statusBars())
+                    else controller.show(WindowInsetsCompat.Type.statusBars())
+                    if (settings.hideNavBar) controller.hide(WindowInsetsCompat.Type.navigationBars())
+                    else controller.show(WindowInsetsCompat.Type.navigationBars())
+                }
             }
             val parsedIsland = remember(settings.dynamicIslandJson) { DynamicIslandSettings.fromJson(settings.dynamicIslandJson) }
             LaunchedEffect(parsedIsland, settings.accentColorHex) {
@@ -217,8 +219,9 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun pickSystemWidget(): Intent {
-        val id = appWidgetHost.allocateAppWidgetId()
+        val id = runCatching { appWidgetHost.allocateAppWidgetId() }.getOrDefault(-1)
         pendingAppWidgetId = id
+        if (id == -1) return Intent()
         return Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply {
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
         }

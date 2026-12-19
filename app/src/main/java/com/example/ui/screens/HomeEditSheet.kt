@@ -685,7 +685,7 @@ private fun executeQuickShortcut(
         }
         "sound" -> {
             runCatching {
-                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching
                 am.ringerMode = when (am.ringerMode) {
                     AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
                     AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT

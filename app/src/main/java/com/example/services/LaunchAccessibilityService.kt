@@ -23,7 +23,9 @@ class LaunchAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _isConnected.value = true
-        navGestureController = NavGestureOverlayController(this).also { it.start() }
+        navGestureController = runCatching {
+            NavGestureOverlayController(this).also { it.start() }
+        }.getOrNull()
         runCatching { ControlPanelOverlayManager.onAccessibilityStateChanged(this, true) }
     }
 
@@ -42,7 +44,7 @@ class LaunchAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
-        navGestureController?.stop()
+        runCatching { navGestureController?.stop() }
         navGestureController = null
         if (instance === this) {
             instance = null
@@ -62,8 +64,9 @@ class LaunchAccessibilityService : AccessibilityService() {
 
         fun getOverlayContext(): Context? = instance
 
-        fun getOverlayWindowManager(): WindowManager? =
+        fun getOverlayWindowManager(): WindowManager? = runCatching {
             instance?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        }.getOrNull()
 
         fun lockScreen(): Boolean {
             val svc = instance ?: return false

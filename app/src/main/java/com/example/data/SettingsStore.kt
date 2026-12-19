@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,56 +25,71 @@ class SettingsStore(private val context: Context) {
         val PINNED_NOTES_JSON = stringPreferencesKey("pinned_notes_json")
     }
 
-    val settingsFlow: Flow<LauncherSettings> = context.launchDataStore.data.map { p ->
+    private val safeData: Flow<Preferences> = context.launchDataStore.data
+        .catch { emit(emptyPreferences()) }
+
+    val settingsFlow: Flow<LauncherSettings> = safeData.map { p ->
         parseSettings(p[Keys.SETTINGS_JSON])
     }
 
-    val widgetConfigsFlow: Flow<Map<Long, WidgetStyleConfig>> = context.launchDataStore.data.map { p ->
+    val widgetConfigsFlow: Flow<Map<Long, WidgetStyleConfig>> = safeData.map { p ->
         deserializeWidgetConfigs(p[Keys.WIDGET_CONFIGS_JSON].orEmpty())
     }
 
-    val widgetPresetsFlow: Flow<List<WidgetPreset>> = context.launchDataStore.data.map { p ->
+    val widgetPresetsFlow: Flow<List<WidgetPreset>> = safeData.map { p ->
         deserializeWidgetPresets(p[Keys.WIDGET_PRESETS_JSON].orEmpty())
     }
 
-    val themePresetsFlow: Flow<List<ThemePreset>> = context.launchDataStore.data.map { p ->
+    val themePresetsFlow: Flow<List<ThemePreset>> = safeData.map { p ->
         deserializeThemePresets(p[Keys.THEME_PRESETS_JSON].orEmpty())
     }
 
-    val profilesFlow: Flow<List<LayoutProfile>> = context.launchDataStore.data.map { p ->
+    val profilesFlow: Flow<List<LayoutProfile>> = safeData.map { p ->
         parseProfiles(p[Keys.PROFILES_JSON].orEmpty())
     }
 
-    val pinnedNotesFlow: Flow<List<String>> = context.launchDataStore.data.map { p ->
+    val pinnedNotesFlow: Flow<List<String>> = safeData.map { p ->
         val list = deserializeStringList(p[Keys.PINNED_NOTES_JSON].orEmpty())
         if (list.isEmpty()) listOf("", "", "", "") else list
     }
 
     suspend fun update(transform: (LauncherSettings) -> LauncherSettings) {
-        context.launchDataStore.edit { p ->
-            val current = parseSettings(p[Keys.SETTINGS_JSON])
-            p[Keys.SETTINGS_JSON] = serializeSettings(transform(current))
+        runCatching {
+            context.launchDataStore.edit { p ->
+                val current = parseSettings(p[Keys.SETTINGS_JSON])
+                p[Keys.SETTINGS_JSON] = serializeSettings(transform(current))
+            }
         }
     }
 
     suspend fun saveWidgetConfigs(map: Map<Long, WidgetStyleConfig>) {
-        context.launchDataStore.edit { p -> p[Keys.WIDGET_CONFIGS_JSON] = serializeWidgetConfigs(map) }
+        runCatching {
+            context.launchDataStore.edit { p -> p[Keys.WIDGET_CONFIGS_JSON] = serializeWidgetConfigs(map) }
+        }
     }
 
     suspend fun saveWidgetPresets(list: List<WidgetPreset>) {
-        context.launchDataStore.edit { p -> p[Keys.WIDGET_PRESETS_JSON] = serializeWidgetPresets(list) }
+        runCatching {
+            context.launchDataStore.edit { p -> p[Keys.WIDGET_PRESETS_JSON] = serializeWidgetPresets(list) }
+        }
     }
 
     suspend fun saveThemePresets(list: List<ThemePreset>) {
-        context.launchDataStore.edit { p -> p[Keys.THEME_PRESETS_JSON] = serializeThemePresets(list) }
+        runCatching {
+            context.launchDataStore.edit { p -> p[Keys.THEME_PRESETS_JSON] = serializeThemePresets(list) }
+        }
     }
 
     suspend fun saveProfiles(list: List<LayoutProfile>) {
-        context.launchDataStore.edit { p -> p[Keys.PROFILES_JSON] = serializeProfiles(list) }
+        runCatching {
+            context.launchDataStore.edit { p -> p[Keys.PROFILES_JSON] = serializeProfiles(list) }
+        }
     }
 
     suspend fun savePinnedNotes(list: List<String>) {
-        context.launchDataStore.edit { p -> p[Keys.PINNED_NOTES_JSON] = serializeStringList(list) }
+        runCatching {
+            context.launchDataStore.edit { p -> p[Keys.PINNED_NOTES_JSON] = serializeStringList(list) }
+        }
     }
 
     companion object {
@@ -226,7 +243,7 @@ class SettingsStore(private val context: Context) {
                     labelFont = enumOr(o.optString("labelFont"), FontChoice.SANS),
                     showNotificationDots = o.optBoolean("showNotificationDots", true),
                     notificationBadgeStyle = enumOr(o.optString("notificationBadgeStyle"), DotBadgeStyle.DOT),
-                    notificationBadgeColorHex = if (o.has("notificationBadgeColorHex") && !o.isNull("notificationBadgeColorHex")) o.getLong("notificationBadgeColorHex") else 0xFFA8A878,
+                    notificationBadgeColorHex = if (o.has("notificationBadgeColorHex") && !o.isNull("notificationBadgeColorHex")) o.optLong("notificationBadgeColorHex", 0xFFA8A878) else 0xFFA8A878,
                     clockFont = enumOr(o.optString("clockFont"), FontChoice.DOT_MATRIX),
                     widgetFont = enumOr(o.optString("widgetFont"), FontChoice.DOT_MATRIX),
                     fontScale = enumOr(o.optString("fontScale"), FontScaleChoice.NORMAL),
@@ -344,8 +361,10 @@ class SettingsStore(private val context: Context) {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    add(LayoutProfile(o.getString("name"), o.getString("settingsJson"), o.optLong("savedAt", 0L)))
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("name").takeIf { it.isNotBlank() } ?: continue
+                    val settingsJson = o.optString("settingsJson", "")
+                    add(LayoutProfile(name, settingsJson, o.optLong("savedAt", 0L)))
                 }
             }
         }.getOrDefault(emptyList())

@@ -46,7 +46,7 @@ class LaunchNotificationListenerService : NotificationListenerService() {
         _isConnected.value = true
         refreshNotifications()
         runCatching {
-            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return@runCatching
             val cn = ComponentName(this, LaunchNotificationListenerService::class.java)
             manager.addOnActiveSessionsChangedListener(sessionsListener, cn)
             attachController(manager.getActiveSessions(cn).firstOrNull())
@@ -73,26 +73,28 @@ class LaunchNotificationListenerService : NotificationListenerService() {
     }
 
     private fun pushToDynamicIsland(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName) return
-        val n = sbn.notification
+        val pkgName = sbn.packageName?.takeIf { it.isNotBlank() } ?: return
+        if (pkgName == packageName) return
+        val n = sbn.notification ?: return
         val extras = n.extras ?: return
+        val key = sbn.key ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = (extras.getCharSequence(Notification.EXTRA_TEXT)
             ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
             ?.toString()?.trim().orEmpty()
         if (title.isEmpty() && text.isEmpty()) return
-        val pkg = sbn.packageName.lowercase()
+        val pkg = pkgName.lowercase()
         val isCall = n.category == Notification.CATEGORY_CALL
         val isNav = n.category == Notification.CATEGORY_NAVIGATION || pkg.contains("maps")
         val isTimer = n.category == Notification.CATEGORY_ALARM || n.category == Notification.CATEGORY_STOPWATCH || pkg.contains("clock")
         val isRecording = title.contains("recording", ignoreCase = true) || text.contains("recording", ignoreCase = true)
         val appLabel = runCatching {
-            val ai = packageManager.getApplicationInfo(sbn.packageName, 0)
+            val ai = packageManager.getApplicationInfo(pkgName, 0)
             packageManager.getApplicationLabel(ai).toString()
-        }.getOrDefault(sbn.packageName)
+        }.getOrDefault(pkgName)
         DynamicIslandManager.updateNotificationActivity(
-            key = sbn.key,
-            packageName = sbn.packageName,
+            key = key,
+            packageName = pkgName,
             appLabel = appLabel,
             title = title,
             text = text,
@@ -109,22 +111,25 @@ class LaunchNotificationListenerService : NotificationListenerService() {
         val pm = packageManager
         runCatching {
             activeNotifications?.forEach { sbn ->
-                if (sbn.packageName == packageName) return@forEach
-                val extras = sbn.notification.extras
+                val sbnPkg = sbn?.packageName?.takeIf { it.isNotBlank() } ?: return@forEach
+                if (sbnPkg == packageName) return@forEach
+                val notif = sbn.notification ?: return@forEach
+                val extras = notif.extras
                 val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
                 val text = (extras?.getCharSequence(Notification.EXTRA_TEXT)
                     ?: extras?.getCharSequence(Notification.EXTRA_BIG_TEXT))
                     ?.toString()?.trim().orEmpty()
                 if (!sbn.isOngoing) {
-                    val count = sbn.notification.number.takeIf { it > 0 } ?: 1
-                    counts[sbn.packageName] = (counts[sbn.packageName] ?: 0) + count
+                    val count = notif.number.takeIf { it > 0 } ?: 1
+                    counts[sbnPkg] = (counts[sbnPkg] ?: 0) + count
                 }
                 if (title.isNotEmpty() || text.isNotEmpty()) {
+                    val key = sbn.key ?: return@forEach
                     val appLabel = runCatching {
-                        val ai = pm.getApplicationInfo(sbn.packageName, 0)
+                        val ai = pm.getApplicationInfo(sbnPkg, 0)
                         pm.getApplicationLabel(ai).toString()
-                    }.getOrDefault(sbn.packageName)
-                    val notifActions = sbn.notification.actions
+                    }.getOrDefault(sbnPkg)
+                    val notifActions = notif.actions
                         ?.mapIndexedNotNull { idx, act ->
                             val label = act?.title?.toString()?.trim().orEmpty()
                             if (label.isEmpty() || act.actionIntent == null) null
@@ -138,8 +143,8 @@ class LaunchNotificationListenerService : NotificationListenerService() {
                         .orEmpty()
                     entries.add(
                         NotificationEntry(
-                            key = sbn.key,
-                            packageName = sbn.packageName,
+                            key = key,
+                            packageName = sbnPkg,
                             appLabel = appLabel,
                             title = title.ifEmpty { appLabel },
                             text = text,
@@ -174,28 +179,33 @@ class LaunchNotificationListenerService : NotificationListenerService() {
             DynamicIslandManager.updateMedia(empty)
             return
         }
-        val meta = controller.metadata
-        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
-            ?: "Playing audio"
-        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
-            ?: controller.packageName
-        val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-        val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-        val pos = controller.playbackState?.position ?: 0L
-        val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-        val next = MediaTrackState(
-            title = title,
-            artist = artist,
-            isPlaying = isPlaying,
-            packageName = controller.packageName,
-            hasActiveSession = true,
-            artBitmap = art,
-            durationMs = duration,
-            positionMs = pos
-        )
-        _activeMedia.value = next
-        DynamicIslandManager.updateMedia(next)
+        runCatching {
+            val meta = controller.metadata
+            val pkg = controller.packageName.orEmpty()
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+                ?: "Playing audio"
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+                ?: pkg
+            val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val pos = controller.playbackState?.position ?: 0L
+            val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+            val next = MediaTrackState(
+                title = title,
+                artist = artist,
+                isPlaying = isPlaying,
+                packageName = pkg,
+                hasActiveSession = true,
+                artBitmap = art,
+                durationMs = duration,
+                positionMs = pos
+            )
+            _activeMedia.value = next
+            DynamicIslandManager.updateMedia(next)
+        }.onFailure {
+            Log.d("LaunchNotif", "Failed reading media controller state: ${it.message}")
+        }
     }
 
     private fun cleanupMedia() {
@@ -203,7 +213,7 @@ class LaunchNotificationListenerService : NotificationListenerService() {
         activeController = null
         currentController = null
         runCatching {
-            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return@runCatching
             manager.removeOnActiveSessionsChangedListener(sessionsListener)
         }
     }
@@ -276,7 +286,7 @@ class LaunchNotificationListenerService : NotificationListenerService() {
                     Log.d("LaunchNotif", "Fallback launch failed for $pkg: ${err.message}")
                 }.getOrDefault(false)
             }
-            if (launched && sbn?.isClearable == true && (sbn.notification.flags and Notification.FLAG_AUTO_CANCEL) != 0) {
+            if (launched && sbn?.isClearable == true && ((sbn.notification?.flags ?: 0) and Notification.FLAG_AUTO_CANCEL) != 0) {
                 runCatching { svc?.cancelNotification(key) }
             }
             Log.d("LaunchNotif", "openNotification key=$key pkg=$pkg launched=$launched")
@@ -285,7 +295,7 @@ class LaunchNotificationListenerService : NotificationListenerService() {
         fun invokeNotificationAction(key: String, actionIndex: Int, fallbackContext: Context? = null) {
             val svc = instance ?: return
             val sbn = runCatching { svc.activeNotifications?.firstOrNull { it.key == key } }.getOrNull() ?: return
-            val act = sbn.notification.actions?.getOrNull(actionIndex) ?: return
+            val act = sbn.notification?.actions?.getOrNull(actionIndex) ?: return
             val pi = act.actionIntent ?: return
             val hasRemoteInput = !act.remoteInputs.isNullOrEmpty()
             if (hasRemoteInput) {

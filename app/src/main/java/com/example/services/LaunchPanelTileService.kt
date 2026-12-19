@@ -17,38 +17,44 @@ class LaunchPanelTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
-        qsTile?.let { tile ->
-            tile.label = getString(R.string.qs_tile_launch_panel)
-            tile.state = if (ControlPanelOverlayManager.canShowOverlay(this)) {
-                Tile.STATE_ACTIVE
-            } else {
-                Tile.STATE_INACTIVE
+        runCatching {
+            qsTile?.let { tile ->
+                tile.label = getString(R.string.qs_tile_launch_panel)
+                tile.state = if (ControlPanelOverlayManager.canShowOverlay(this)) {
+                    Tile.STATE_ACTIVE
+                } else {
+                    Tile.STATE_INACTIVE
+                }
+                tile.updateTile()
             }
-            tile.updateTile()
         }
     }
 
     override fun onClick() {
         super.onClick()
-        Log.d("LaunchOverlay", "Quick Settings tile tapped")
-        val intent = Intent(this, OpenPanelTrampolineActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pi = PendingIntent.getActivity(
-                this,
-                404,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            runCatching { startActivityAndCollapse(pi) }.onFailure {
-                ControlPanelOverlayManager.openOverlay(this)
+        runCatching {
+            Log.d("LaunchOverlay", "Quick Settings tile tapped")
+            val intent = Intent(this, OpenPanelTrampolineActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             }
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching { startActivityAndCollapse(intent) }.onFailure {
-                ControlPanelOverlayManager.openOverlay(this)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val pi = PendingIntent.getActivity(
+                    this,
+                    404,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                runCatching { startActivityAndCollapse(pi) }.onFailure {
+                    ControlPanelOverlayManager.openOverlay(this)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { startActivityAndCollapse(intent) }.onFailure {
+                    ControlPanelOverlayManager.openOverlay(this)
+                }
             }
+        }.onFailure { err ->
+            Log.w("LaunchOverlay", "Quick Settings tile click failed: ${err.message}")
         }
     }
 }

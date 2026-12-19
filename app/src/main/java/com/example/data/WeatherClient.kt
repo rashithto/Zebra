@@ -31,35 +31,39 @@ class WeatherClient {
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
                     val body = resp.body?.string() ?: error("Empty response")
                     val json = JSONObject(body)
-                    val current = json.getJSONObject("current")
-                    val temp = current.getDouble("temperature_2m").roundToInt()
-                    val feelsLike = current.optDouble("apparent_temperature", temp.toDouble()).roundToInt()
+                    val current = json.optJSONObject("current") ?: error("Missing current weather")
+                    val tempVal = current.optDouble("temperature_2m", Double.NaN)
+                    if (tempVal.isNaN()) error("Missing temperature")
+                    val temp = tempVal.roundToInt()
+                    val feelsLike = current.optDouble("apparent_temperature", temp.toDouble()).takeIf { !it.isNaN() }?.roundToInt() ?: temp
                     val humidity = current.optInt("relative_humidity_2m", 0)
-                    val wind = current.optDouble("wind_speed_10m", 0.0).roundToInt()
-                    val code = current.getInt("weather_code")
-                    val daily = json.getJSONObject("daily")
-                    val times = daily.optJSONArray("time")
-                    val codes = daily.optJSONArray("weather_code")
-                    val highs = daily.getJSONArray("temperature_2m_max")
-                    val lows = daily.getJSONArray("temperature_2m_min")
-                    val high = highs.getDouble(0).roundToInt()
-                    val low = lows.getDouble(0).roundToInt()
+                    val wind = current.optDouble("wind_speed_10m", 0.0).takeIf { !it.isNaN() }?.roundToInt() ?: 0
+                    val code = current.optInt("weather_code", 0)
+                    val daily = json.optJSONObject("daily")
+                    val times = daily?.optJSONArray("time")
+                    val codes = daily?.optJSONArray("weather_code")
+                    val highs = daily?.optJSONArray("temperature_2m_max")
+                    val lows = daily?.optJSONArray("temperature_2m_min")
+                    val high = highs?.optDouble(0, temp.toDouble())?.takeIf { !it.isNaN() }?.roundToInt() ?: temp
+                    val low = lows?.optDouble(0, temp.toDouble())?.takeIf { !it.isNaN() }?.roundToInt() ?: temp
 
                     val inFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                     val outFmt = SimpleDateFormat("EEE", Locale.getDefault())
                     val forecast = buildList {
-                        val len = minOf(5, highs.length(), lows.length())
+                        val len = if (highs != null && lows != null) minOf(5, highs.length(), lows.length()) else 0
                         for (i in 0 until len) {
                             val rawDay = times?.optString(i).orEmpty()
                             val label = if (i == 0) "NOW" else runCatching {
                                 inFmt.parse(rawDay)?.let { outFmt.format(it).uppercase() } ?: "D$i"
                             }.getOrDefault("D$i")
+                            val dayHigh = highs?.optDouble(i, high.toDouble())?.takeIf { !it.isNaN() }?.roundToInt() ?: high
+                            val dayLow = lows?.optDouble(i, low.toDouble())?.takeIf { !it.isNaN() }?.roundToInt() ?: low
                             add(
                                 ForecastDay(
                                     dayLabel = label,
                                     code = codes?.optInt(i, code) ?: code,
-                                    highC = highs.getDouble(i).roundToInt(),
-                                    lowC = lows.getDouble(i).roundToInt()
+                                    highC = dayHigh,
+                                    lowC = dayLow
                                 )
                             )
                         }
@@ -103,12 +107,12 @@ class WeatherClient {
                     val json = JSONObject(body)
                     val results = json.optJSONArray("results") ?: return@use null
                     if (results.length() == 0) return@use null
-                    val first = results.getJSONObject(0)
-                    Triple(
-                        first.getString("name"),
-                        first.getDouble("latitude"),
-                        first.getDouble("longitude")
-                    )
+                    val first = results.optJSONObject(0) ?: return@use null
+                    val cityName = first.optString("name").takeIf { it.isNotBlank() } ?: return@use null
+                    val lat = first.optDouble("latitude", Double.NaN)
+                    val lon = first.optDouble("longitude", Double.NaN)
+                    if (lat.isNaN() || lon.isNaN()) return@use null
+                    Triple(cityName, lat, lon)
                 }
             }.getOrNull()
         }

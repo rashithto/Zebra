@@ -415,7 +415,7 @@ fun AppDrawerSheet(
                     if (!hasContactsPerm) {
                         FlatCard(
                             cornerRadius = 18.dp,
-                            onClick = { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                            onClick = { runCatching { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) } },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(

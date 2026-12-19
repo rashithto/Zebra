@@ -276,8 +276,8 @@ data class WidgetStyleConfig(
     companion object {
         fun fromJson(o: JSONObject): WidgetStyleConfig = WidgetStyleConfig(
             locked = o.optBoolean("locked", false),
-            fgColorHex = if (o.has("fgColorHex") && !o.isNull("fgColorHex")) o.getLong("fgColorHex") else null,
-            accentColorHex = if (o.has("accentColorHex") && !o.isNull("accentColorHex")) o.getLong("accentColorHex") else null,
+            fgColorHex = if (o.has("fgColorHex") && !o.isNull("fgColorHex")) runCatching { o.getLong("fgColorHex") }.getOrNull() else null,
+            accentColorHex = if (o.has("accentColorHex") && !o.isNull("accentColorHex")) runCatching { o.getLong("accentColorHex") }.getOrNull() else null,
             fontChoice = runCatching { FontChoice.valueOf(o.optString("fontChoice")) }.getOrDefault(FontChoice.DOT_MATRIX),
             fontScale = runCatching { FontScaleChoice.valueOf(o.optString("fontScale")) }.getOrDefault(FontScaleChoice.NORMAL),
             bgStyle = runCatching { WidgetBgStyle.valueOf(o.optString("bgStyle")) }.getOrDefault(WidgetBgStyle.TRANSPARENT),
@@ -310,7 +310,7 @@ data class WidgetStyleConfig(
             todoStrikethrough = o.optBoolean("todoStrikethrough", true),
             todoShowCountBadge = o.optBoolean("todoShowCountBadge", true),
             noteIndex = o.optInt("noteIndex", 0).coerceIn(0, 5),
-            noteTextColorHex = if (o.has("noteTextColorHex") && !o.isNull("noteTextColorHex")) o.getLong("noteTextColorHex") else null,
+            noteTextColorHex = if (o.has("noteTextColorHex") && !o.isNull("noteTextColorHex")) runCatching { o.getLong("noteTextColorHex") }.getOrNull() else null,
             musicStyle = runCatching { MusicVisualStyle.valueOf(o.optString("musicStyle")) }.getOrDefault(MusicVisualStyle.COMPACT),
             countdownTitle = o.optString("countdownTitle", "Launch Day"),
             countdownTargetMillis = o.optLong("countdownTargetMillis", System.currentTimeMillis() + 14L * 86_400_000L),
@@ -353,7 +353,8 @@ fun deserializeWidgetConfigs(raw: String): Map<Long, WidgetStyleConfig> = runCat
     buildMap {
         root.keys().forEach { k ->
             val id = k.toLongOrNull() ?: return@forEach
-            put(id, WidgetStyleConfig.fromJson(root.getJSONObject(k)))
+            val obj = root.optJSONObject(k) ?: return@forEach
+            put(id, WidgetStyleConfig.fromJson(obj))
         }
     }
 }.getOrDefault(emptyMap())
@@ -373,8 +374,11 @@ fun deserializeWidgetPresets(raw: String): List<WidgetPreset> = runCatching {
     val arr = JSONArray(raw)
     buildList {
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            add(WidgetPreset(o.getString("id"), o.getString("name"), WidgetStyleConfig.fromJson(o.getJSONObject("config"))))
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val name = o.optString("name", "Preset")
+            val cfgObj = o.optJSONObject("config") ?: continue
+            add(WidgetPreset(id, name, WidgetStyleConfig.fromJson(cfgObj)))
         }
     }
 }.getOrDefault(emptyList())
@@ -399,11 +403,13 @@ fun deserializeThemePresets(raw: String): List<ThemePreset> = runCatching {
     val arr = JSONArray(raw)
     buildList {
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val name = o.optString("name", "Theme")
             add(
                 ThemePreset(
-                    id = o.getString("id"),
-                    name = o.getString("name"),
+                    id = id,
+                    name = name,
                     surfaceStyle = runCatching { SurfaceStyle.valueOf(o.optString("surfaceStyle")) }.getOrDefault(SurfaceStyle.PURE_BLACK),
                     accentHex = o.optLong("accentHex", 0xFFD71921),
                     cornerRadiusDp = o.optInt("cornerRadiusDp", 26),
@@ -427,18 +433,20 @@ fun serializeGestureMap(map: Map<GestureType, GestureBinding>): String = JSONObj
 }.toString()
 
 fun deserializeGestureMap(raw: String): Map<GestureType, GestureBinding> = runCatching {
-    if (raw.isBlank()) return defaultGestureMap()
+    val defaults = defaultGestureMap()
+    if (raw.isBlank()) return defaults
     val o = JSONObject(raw)
     buildMap {
         GestureType.entries.forEach { g ->
+            val fallback = defaults[g] ?: GestureBinding(GestureAction.NOTHING)
             val obj = o.optJSONObject(g.name)
             if (obj != null) {
                 val action = runCatching { GestureAction.valueOf(obj.optString("action")) }
-                    .getOrDefault(defaultGestureMap()[g]!!.action)
-                val appKey = if (obj.has("appKey") && !obj.isNull("appKey")) obj.getString("appKey") else null
+                    .getOrDefault(fallback.action)
+                val appKey = if (obj.has("appKey") && !obj.isNull("appKey")) obj.optString("appKey").takeIf { it.isNotBlank() } else null
                 put(g, GestureBinding(action, appKey))
             } else {
-                put(g, defaultGestureMap()[g]!!)
+                put(g, fallback)
             }
         }
     }

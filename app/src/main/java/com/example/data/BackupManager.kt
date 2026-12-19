@@ -143,40 +143,72 @@ object BackupManager {
         val homeItems = buildList {
             val arr = root.optJSONArray("homeItems") ?: JSONArray()
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(HomeItemEntity(o.optLong("id", 0), o.optInt("page", 0), o.optInt("row", 0), o.optInt("col", 0), o.optBoolean("isDock", false), o.optInt("dockSlot", -1), o.optString("itemType", "APP"), if (o.has("appKey") && !o.isNull("appKey")) o.getString("appKey") else null, if (o.has("folderId") && !o.isNull("folderId")) o.getLong("folderId") else null))
+                val o = arr.optJSONObject(i) ?: continue
+                val appKey = if (o.has("appKey") && !o.isNull("appKey")) o.optString("appKey").takeIf { it.isNotBlank() } else null
+                val folderId = if (o.has("folderId") && !o.isNull("folderId")) o.optLong("folderId", -1L).takeIf { it >= 0L } else null
+                add(
+                    HomeItemEntity(
+                        o.optLong("id", 0),
+                        o.optInt("page", 0),
+                        o.optInt("row", 0),
+                        o.optInt("col", 0),
+                        o.optBoolean("isDock", false),
+                        o.optInt("dockSlot", -1),
+                        o.optString("itemType", "APP"),
+                        appKey,
+                        folderId
+                    )
+                )
             }
         }
         val folders = buildList {
             val arr = root.optJSONArray("folders") ?: JSONArray()
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
+                val o = arr.optJSONObject(i) ?: continue
                 add(FolderEntity(o.optLong("id", 0), o.optString("name", "Folder"), o.optString("appKeysCsv", "")))
             }
         }
         val widgets = buildList {
             val arr = root.optJSONArray("widgets") ?: JSONArray()
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(WidgetEntity(o.optLong("id", 0), o.optInt("page", 0), o.optInt("row", 0), o.optInt("col", 0), o.optInt("colSpan", 2), o.optInt("rowSpan", 1), o.optBoolean("isBuiltIn", true), if (o.has("builtInType") && !o.isNull("builtInType")) o.getString("builtInType") else null, o.optInt("appWidgetId", -1)))
+                val o = arr.optJSONObject(i) ?: continue
+                val builtInType = if (o.has("builtInType") && !o.isNull("builtInType")) o.optString("builtInType").takeIf { it.isNotBlank() } else null
+                add(
+                    WidgetEntity(
+                        o.optLong("id", 0),
+                        o.optInt("page", 0),
+                        o.optInt("row", 0),
+                        o.optInt("col", 0),
+                        o.optInt("colSpan", 2),
+                        o.optInt("rowSpan", 1),
+                        o.optBoolean("isBuiltIn", true),
+                        builtInType,
+                        o.optInt("appWidgetId", -1)
+                    )
+                )
             }
         }
         val controlTiles = buildList {
             val arr = root.optJSONArray("controlTiles") ?: JSONArray()
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(ControlTileEntity(o.optString("tileType"), o.optInt("orderIndex", i), o.optBoolean("isWide", false), o.optBoolean("enabled", true)))
+                val o = arr.optJSONObject(i) ?: continue
+                val tileType = o.optString("tileType").takeIf { it.isNotBlank() } ?: continue
+                add(ControlTileEntity(tileType, o.optInt("orderIndex", i), o.optBoolean("isWide", false), o.optBoolean("enabled", true)))
             }
         }
         val hiddenApps = buildList {
             val arr = root.optJSONArray("hiddenApps") ?: JSONArray()
-            for (i in 0 until arr.length()) add(arr.getString(i))
+            for (i in 0 until arr.length()) {
+                val key = arr.optString(i, "").takeIf { it.isNotBlank() } ?: continue
+                add(key)
+            }
         }
         val iconOverrides = buildList {
             val arr = root.optJSONArray("iconOverrides") ?: JSONArray()
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(IconOverrideEntity(o.optString("appKey"), o.optString("overrideCode", "DEFAULT")))
+                val o = arr.optJSONObject(i) ?: continue
+                val appKey = o.optString("appKey").takeIf { it.isNotBlank() } ?: continue
+                add(IconOverrideEntity(appKey, o.optString("overrideCode", "DEFAULT")))
             }
         }
         return ParsedBackup(

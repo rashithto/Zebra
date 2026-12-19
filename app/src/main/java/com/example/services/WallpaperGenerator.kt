@@ -198,10 +198,10 @@ object WallpaperGenerator {
 
             WallpaperStyle.PHOTO_HALFTONE -> {
                 val photo = sourcePhoto
-                if (photo == null) {
+                if (photo == null || photo.width <= 0 || photo.height <= 0) {
                     return generate(WallpaperStyle.HALFTONE, palette, width, height, dotSpacing, accentDensity, null)
                 }
-                val scaled = Bitmap.createScaledBitmap(photo, width, height, true)
+                val scaled = Bitmap.createScaledBitmap(photo, width.coerceAtLeast(1), height.coerceAtLeast(1), true)
                 val step = dotSpacing.coerceIn(10, 32)
                 val pixels = IntArray(width * height)
                 scaled.getPixels(pixels, 0, width, 0, 0, width, height)

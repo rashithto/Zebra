@@ -218,7 +218,7 @@ fun CaptureScreen(
                                 } else if (PermissionHelper.hasMicrophone(context)) {
                                     startVoice()
                                 } else {
-                                    micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    runCatching { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -245,7 +245,7 @@ fun CaptureScreen(
                         FlatCard(
                             cornerRadius = 50.dp,
                             backgroundColor = palette.elevated,
-                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onClick = { runCatching { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
                             modifier = Modifier.weight(1f)
                         ) {
                             Row(

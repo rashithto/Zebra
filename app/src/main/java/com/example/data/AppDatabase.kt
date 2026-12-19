@@ -245,7 +245,10 @@ abstract class LaunchDatabase : RoomDatabase() {
                     context.applicationContext,
                     LaunchDatabase::class.java,
                     "launch_database.db"
-                ).fallbackToDestructiveMigration(false).build().also { INSTANCE = it }
+                ).fallbackToDestructiveMigration(true)
+                    .fallbackToDestructiveMigrationOnDowngrade(true)
+                    .build()
+                    .also { INSTANCE = it }
             }
     }
 }

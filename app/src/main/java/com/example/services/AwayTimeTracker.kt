@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -16,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -60,7 +63,6 @@ object AwayTimeTracker {
 
     fun ensureRegistered(context: Context) {
         if (registered) return
-        registered = true
         val appCtx = context.applicationContext
         scope.launch { refreshFromStore(appCtx) }
 
@@ -70,13 +72,15 @@ object AwayTimeTracker {
                     Intent.ACTION_SCREEN_OFF -> {
                         val now = System.currentTimeMillis()
                         scope.launch {
-                            appCtx.awayTimeDataStore.edit { it[KEY_SCREEN_OFF_AT] = now }
+                            runCatching {
+                                appCtx.awayTimeDataStore.edit { it[KEY_SCREEN_OFF_AT] = now }
+                            }
                         }
                     }
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         val now = System.currentTimeMillis()
                         scope.launch {
-                            recordWake(appCtx, now)
+                            runCatching { recordWake(appCtx, now) }
                         }
                     }
                 }
@@ -88,49 +92,57 @@ object AwayTimeTracker {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                appCtx.registerReceiver(receiver, filter)
-            }
+            ContextCompat.registerReceiver(
+                appCtx,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            registered = true
         }
     }
 
     private suspend fun recordWake(context: Context, nowMs: Long) {
-        context.awayTimeDataStore.edit { prefs ->
-            val offAt = prefs[KEY_SCREEN_OFF_AT] ?: 0L
-            if (offAt <= 0L) return@edit
-            val duration = (nowMs - offAt).coerceAtLeast(0L)
-            prefs[KEY_SCREEN_OFF_AT] = 0L
-            // Ignore tiny accidental wakes < 10 seconds
-            if (duration < 10_000L) return@edit
-            prefs[KEY_LAST_BREAK] = duration
+        runCatching {
+            context.awayTimeDataStore.edit { prefs ->
+                val offAt = prefs[KEY_SCREEN_OFF_AT] ?: 0L
+                if (offAt <= 0L) return@edit
+                val duration = (nowMs - offAt).coerceAtLeast(0L)
+                prefs[KEY_SCREEN_OFF_AT] = 0L
+                // Ignore tiny accidental wakes < 10 seconds
+                if (duration < 10_000L) return@edit
+                prefs[KEY_LAST_BREAK] = duration
 
-            val todayKey = dayFmt().format(Date(nowMs))
-            val existing = parseDays(prefs[KEY_DAYS_JSON].orEmpty()).toMutableMap()
-            val prev = existing[todayKey]
-            val newLongest = maxOf(prev?.longest ?: 0L, duration)
-            val newTotal = (prev?.total ?: 0L) + duration
-            existing[todayKey] = DayRaw(newLongest, newTotal)
+                val todayKey = dayFmt().format(Date(nowMs))
+                val existing = parseDays(prefs[KEY_DAYS_JSON].orEmpty()).toMutableMap()
+                val prev = existing[todayKey]
+                val newLongest = maxOf(prev?.longest ?: 0L, duration)
+                val newTotal = (prev?.total ?: 0L) + duration
+                existing[todayKey] = DayRaw(newLongest, newTotal)
 
-            // Keep last 14 days
-            val sortedKeys = existing.keys.sortedDescending().take(14)
-            val arr = JSONArray()
-            sortedKeys.forEach { k ->
-                val v = existing[k]!!
-                arr.put(JSONObject().apply {
-                    put("date", k)
-                    put("longest", v.longest)
-                    put("total", v.total)
-                })
+                // Keep last 14 days
+                val sortedKeys = existing.keys.sortedDescending().take(14)
+                val arr = JSONArray()
+                sortedKeys.forEach { k ->
+                    val v = existing[k] ?: return@forEach
+                    arr.put(JSONObject().apply {
+                        put("date", k)
+                        put("longest", v.longest)
+                        put("total", v.total)
+                    })
+                }
+                prefs[KEY_DAYS_JSON] = arr.toString()
             }
-            prefs[KEY_DAYS_JSON] = arr.toString()
         }
         refreshFromStore(context)
     }
 
     suspend fun refreshFromStore(context: Context) {
-        val prefs = context.awayTimeDataStore.data.first()
+        val prefs = runCatching {
+            context.awayTimeDataStore.data
+                .catch { emit(emptyPreferences()) }
+                .first()
+        }.getOrElse { emptyPreferences() }
         val rawMap = parseDays(prefs[KEY_DAYS_JSON].orEmpty())
         val lastBreak = prefs[KEY_LAST_BREAK] ?: 0L
         val offAt = prefs[KEY_SCREEN_OFF_AT] ?: 0L
@@ -156,9 +168,11 @@ object AwayTimeTracker {
     }
 
     suspend fun clearHistory(context: Context) {
-        context.awayTimeDataStore.edit {
-            it.remove(KEY_DAYS_JSON)
-            it.remove(KEY_LAST_BREAK)
+        runCatching {
+            context.awayTimeDataStore.edit {
+                it.remove(KEY_DAYS_JSON)
+                it.remove(KEY_LAST_BREAK)
+            }
         }
         refreshFromStore(context)
     }
@@ -183,8 +197,9 @@ object AwayTimeTracker {
         val arr = JSONArray(raw)
         buildMap {
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                put(o.getString("date"), DayRaw(o.optLong("longest", 0L), o.optLong("total", 0L)))
+                val o = arr.optJSONObject(i) ?: continue
+                val date = o.optString("date").takeIf { it.isNotBlank() } ?: continue
+                put(date, DayRaw(o.optLong("longest", 0L), o.optLong("total", 0L)))
             }
         }
     }.getOrDefault(emptyMap())

@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,13 +56,15 @@ object BluetoothHelper {
         }.getOrDefault(emptySet())
 
         return runCatching {
-            bt.bondedDevices.orEmpty().map { dev ->
-                val isConnected = dev.address in connectedAddrs || isDeviceConnectedReflect(dev)
+            bt.bondedDevices.orEmpty().mapNotNull { dev ->
+                val addr = runCatching { dev.address }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val isConnected = addr in connectedAddrs || isDeviceConnectedReflect(dev)
                 val major = runCatching { dev.bluetoothClass?.majorDeviceClass ?: 0 }.getOrDefault(0)
                 val isAudio = major == 0x0400 // Audio/Video
+                val devName = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: addr
                 BtDeviceItem(
-                    address = dev.address,
-                    name = dev.name?.takeIf { it.isNotBlank() } ?: dev.address,
+                    address = addr,
+                    name = devName,
                     isPaired = true,
                     isConnected = isConnected,
                     isAudio = isAudio
@@ -93,10 +96,11 @@ object BluetoothHelper {
                             @Suppress("DEPRECATION")
                             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                         } ?: return
+                        val addr = runCatching { dev.address }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
                         val name = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
                         val paired = runCatching { dev.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
                         if (!paired) {
-                            found[dev.address] = BtDeviceItem(dev.address, name, isPaired = false, isConnected = false, isAudio = false)
+                            found[addr] = BtDeviceItem(addr, name, isPaired = false, isConnected = false, isAudio = false)
                             _nearbyDevices.value = found.values.toList()
                         }
                     }
@@ -106,20 +110,22 @@ object BluetoothHelper {
                 }
             }
         }
-        activeReceiver = receiver
         runCatching {
             val filter = IntentFilter().apply {
                 addAction(BluetoothDevice.ACTION_FOUND)
                 addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.applicationContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                context.applicationContext.registerReceiver(receiver, filter)
-            }
+            ContextCompat.registerReceiver(
+                context.applicationContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            activeReceiver = receiver
             bt.startDiscovery()
             _isScanning.value = true
         }.onFailure {
+            activeReceiver = null
             _isScanning.value = false
         }
     }

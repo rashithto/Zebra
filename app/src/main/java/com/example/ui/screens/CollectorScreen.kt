@@ -165,7 +165,7 @@ fun CollectorScreen(
                         backgroundColor = palette.inverseSurface,
                         borderColor = palette.inverseSurface,
                         onClick = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            runCatching { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {

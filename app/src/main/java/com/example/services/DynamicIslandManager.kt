@@ -1,9 +1,11 @@
 package com.example.services
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
+import android.util.Log
 import com.example.data.DynamicIslandSettings
 import com.example.data.DynamicIslandState
 import com.example.data.IslandActivity
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Central reactive hub for Dynamic Island live activities across
@@ -31,7 +34,7 @@ object DynamicIslandManager {
     val accentColor: StateFlow<Int> = _accentColor.asStateFlow()
 
     private val activeMap = linkedMapOf<String, IslandActivity>()
-    private val dismissedIds = mutableSetOf<String>()
+    private val dismissedIds = ConcurrentHashMap.newKeySet<String>()
     private var previewIndex = -1
 
     fun updateAccentColor(argb: Int) {
@@ -69,12 +72,20 @@ object DynamicIslandManager {
     }
 
     private fun startOverlayService(context: Context) {
-        runCatching {
+        try {
             val intent = Intent(context, DynamicIslandOverlayService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
+            }
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w("DynamicIsland", "FGS start blocked in background: ${e.message}")
+            } else if (e is SecurityException) {
+                Log.w("DynamicIsland", "FGS start denied: ${e.message}")
+            } else {
+                Log.w("DynamicIsland", "Failed starting DynamicIslandOverlayService: ${e.message}")
             }
         }
     }

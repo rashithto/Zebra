@@ -6,10 +6,12 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -48,9 +50,11 @@ class CaptureStorage(private val context: Context) {
     private val photosDir: File
         get() = File(context.filesDir, "captures").apply { if (!exists()) mkdirs() }
 
-    val capturesFlow: Flow<List<CaptureItem>> = context.captureDataStore.data.map { p ->
-        parseItems(p[Keys.ITEMS].orEmpty()).sortedByDescending { it.createdAt }
-    }
+    val capturesFlow: Flow<List<CaptureItem>> = context.captureDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { p ->
+            parseItems(p[Keys.ITEMS].orEmpty()).sortedByDescending { it.createdAt }
+        }
 
     suspend fun addNote(text: String, kind: CaptureKind = CaptureKind.NOTE): CaptureItem? {
         val clean = text.trim()
@@ -62,10 +66,12 @@ class CaptureStorage(private val context: Context) {
             tag = autoTag(clean, kind),
             createdAt = System.currentTimeMillis()
         )
-        context.captureDataStore.edit { p ->
-            val list = parseItems(p[Keys.ITEMS].orEmpty()).toMutableList()
-            list.add(0, item)
-            p[Keys.ITEMS] = serializeItems(list)
+        runCatching {
+            context.captureDataStore.edit { p ->
+                val list = parseItems(p[Keys.ITEMS].orEmpty()).toMutableList()
+                list.add(0, item)
+                p[Keys.ITEMS] = serializeItems(list)
+            }
         }
         return item
     }
@@ -74,6 +80,7 @@ class CaptureStorage(private val context: Context) {
         runCatching {
             val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                 ?: return@withContext null
+            if (bmp.width <= 0 || bmp.height <= 0) return@withContext null
             val maxSide = 960
             val scaled = if (bmp.width > maxSide || bmp.height > maxSide) {
                 val ratio = minOf(maxSide.toFloat() / bmp.width, maxSide.toFloat() / bmp.height)
@@ -103,11 +110,13 @@ class CaptureStorage(private val context: Context) {
     }
 
     suspend fun deleteCapture(id: String) = withContext(Dispatchers.IO) {
-        context.captureDataStore.edit { p ->
-            val list = parseItems(p[Keys.ITEMS].orEmpty())
-            val target = list.firstOrNull { it.id == id }
-            target?.photoPath?.let { runCatching { File(it).delete() } }
-            p[Keys.ITEMS] = serializeItems(list.filterNot { it.id == id })
+        runCatching {
+            context.captureDataStore.edit { p ->
+                val list = parseItems(p[Keys.ITEMS].orEmpty())
+                val target = list.firstOrNull { it.id == id }
+                target?.photoPath?.let { runCatching { File(it).delete() } }
+                p[Keys.ITEMS] = serializeItems(list.filterNot { it.id == id })
+            }
         }
     }
 
@@ -142,10 +151,11 @@ class CaptureStorage(private val context: Context) {
         val arr = JSONArray(raw)
         buildList {
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
                 add(
                     CaptureItem(
-                        id = o.getString("id"),
+                        id = id,
                         kind = runCatching { CaptureKind.valueOf(o.optString("kind")) }.getOrDefault(CaptureKind.NOTE),
                         text = o.optString("text", ""),
                         tag = o.optString("tag", "NOTES"),

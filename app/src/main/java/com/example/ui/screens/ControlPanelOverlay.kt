@@ -187,9 +187,9 @@ private fun parsePanelLayout(json: String): List<PanelItem> = runCatching {
     val arr = JSONArray(json)
     val parsed = buildList {
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            val t = runCatching { ControlTileType.valueOf(o.getString("type")) }.getOrNull() ?: continue
-            val s = runCatching { PanelTileSize.valueOf(o.getString("size")) }.getOrDefault(t.defaultSize)
+            val o = arr.optJSONObject(i) ?: continue
+            val t = runCatching { ControlTileType.valueOf(o.optString("type", "")) }.getOrNull() ?: continue
+            val s = runCatching { PanelTileSize.valueOf(o.optString("size", "")) }.getOrDefault(t.defaultSize)
             val safeSize = if (s in t.allowedSizes) s else t.allowedSizes.first()
             add(PanelItem(t, safeSize))
         }
@@ -1128,12 +1128,14 @@ private fun BluetoothDevicesSheet(
                         useAccent = true,
                         onClick = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                btPermLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.BLUETOOTH_CONNECT,
-                                        Manifest.permission.BLUETOOTH_SCAN
+                                runCatching {
+                                    btPermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.BLUETOOTH_CONNECT,
+                                            Manifest.permission.BLUETOOTH_SCAN
+                                        )
                                     )
-                                )
+                                }
                             } else {
                                 hasBtPerm = true
                             }

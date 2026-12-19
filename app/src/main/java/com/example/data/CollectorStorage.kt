@@ -13,10 +13,12 @@ import android.graphics.RectF
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -70,11 +72,13 @@ class CollectorStorage(private val context: Context) {
     private val stickersDir: File
         get() = File(context.filesDir, "stickers").apply { if (!exists()) mkdirs() }
 
-    val stickersFlow: Flow<List<CollectorSticker>> = context.collectorDataStore.data.map { p ->
+    private val safeData = context.collectorDataStore.data.catch { emit(emptyPreferences()) }
+
+    val stickersFlow: Flow<List<CollectorSticker>> = safeData.map { p ->
         parseStickers(p[Keys.STICKERS].orEmpty()).filter { File(it.filePath).exists() }
     }
 
-    val placedFlow: Flow<List<PlacedSticker>> = context.collectorDataStore.data.map { p ->
+    val placedFlow: Flow<List<PlacedSticker>> = safeData.map { p ->
         parsePlaced(p[Keys.PLACED].orEmpty()).filter { File(it.filePath).exists() }
     }
 
@@ -88,6 +92,7 @@ class CollectorStorage(private val context: Context) {
         runCatching {
             val raw = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                 ?: return@withContext null
+            if (raw.width <= 0 || raw.height <= 0) return@withContext null
             val square = centerSquareCrop(raw, 420)
             val cutout = if (cutoutBackground) removeEdgeBackground(square) else square
             val shaped = applyShapeMask(cutout, shape, monochrome)
@@ -113,13 +118,15 @@ class CollectorStorage(private val context: Context) {
     }
 
     suspend fun deleteSticker(stickerId: String) = withContext(Dispatchers.IO) {
-        context.collectorDataStore.edit { p ->
-            val list = parseStickers(p[Keys.STICKERS].orEmpty())
-            val removed = list.firstOrNull { it.id == stickerId }
-            if (removed != null) runCatching { File(removed.filePath).delete() }
-            p[Keys.STICKERS] = serializeStickers(list.filterNot { it.id == stickerId })
-            val placed = parsePlaced(p[Keys.PLACED].orEmpty()).filterNot { it.stickerId == stickerId }
-            p[Keys.PLACED] = serializePlaced(placed)
+        runCatching {
+            context.collectorDataStore.edit { p ->
+                val list = parseStickers(p[Keys.STICKERS].orEmpty())
+                val removed = list.firstOrNull { it.id == stickerId }
+                if (removed != null) runCatching { File(removed.filePath).delete() }
+                p[Keys.STICKERS] = serializeStickers(list.filterNot { it.id == stickerId })
+                val placed = parsePlaced(p[Keys.PLACED].orEmpty()).filterNot { it.stickerId == stickerId }
+                p[Keys.PLACED] = serializePlaced(placed)
+            }
         }
     }
 
@@ -134,41 +141,49 @@ class CollectorStorage(private val context: Context) {
             scale = 1.0f,
             rotationDeg = 0f
         )
-        context.collectorDataStore.edit { p ->
-            val list = parsePlaced(p[Keys.PLACED].orEmpty()).toMutableList()
-            list.add(instance)
-            p[Keys.PLACED] = serializePlaced(list)
+        runCatching {
+            context.collectorDataStore.edit { p ->
+                val list = parsePlaced(p[Keys.PLACED].orEmpty()).toMutableList()
+                list.add(instance)
+                p[Keys.PLACED] = serializePlaced(list)
+            }
         }
     }
 
     suspend fun updatePlacedSticker(updated: PlacedSticker) {
-        context.collectorDataStore.edit { p ->
-            val list = parsePlaced(p[Keys.PLACED].orEmpty()).map {
-                if (it.instanceId == updated.instanceId) updated else it
+        runCatching {
+            context.collectorDataStore.edit { p ->
+                val list = parsePlaced(p[Keys.PLACED].orEmpty()).map {
+                    if (it.instanceId == updated.instanceId) updated else it
+                }
+                p[Keys.PLACED] = serializePlaced(list)
             }
-            p[Keys.PLACED] = serializePlaced(list)
         }
     }
 
     suspend fun removePlacedSticker(instanceId: String) {
-        context.collectorDataStore.edit { p ->
-            val list = parsePlaced(p[Keys.PLACED].orEmpty()).filterNot { it.instanceId == instanceId }
-            p[Keys.PLACED] = serializePlaced(list)
+        runCatching {
+            context.collectorDataStore.edit { p ->
+                val list = parsePlaced(p[Keys.PLACED].orEmpty()).filterNot { it.instanceId == instanceId }
+                p[Keys.PLACED] = serializePlaced(list)
+            }
         }
     }
 
     private fun centerSquareCrop(src: Bitmap, size: Int): Bitmap {
         val minDim = min(src.width, src.height)
+        if (minDim <= 0) return src
         val x = (src.width - minDim) / 2
         val y = (src.height - minDim) / 2
         val crop = Bitmap.createBitmap(src, x, y, minDim, minDim)
-        return Bitmap.createScaledBitmap(crop, size, size, true)
+        return Bitmap.createScaledBitmap(crop, size.coerceAtLeast(1), size.coerceAtLeast(1), true)
     }
 
     /** Offline edge-color cutout: samples the 4 corners and removes matching border background pixels. */
     private fun removeEdgeBackground(src: Bitmap): Bitmap {
         val w = src.width
         val h = src.height
+        if (w <= 0 || h <= 0) return src
         val pixels = IntArray(w * h)
         src.getPixels(pixels, 0, w, 0, 0, w, h)
         val corners = listOf(
@@ -271,12 +286,14 @@ class CollectorStorage(private val context: Context) {
         val arr = JSONArray(raw)
         buildList {
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val filePath = o.optString("filePath").takeIf { it.isNotBlank() } ?: continue
                 add(
                     CollectorSticker(
-                        id = o.getString("id"),
+                        id = id,
                         label = o.optString("label", "Sticker"),
-                        filePath = o.getString("filePath"),
+                        filePath = filePath,
                         shape = runCatching { StickerCropShape.valueOf(o.optString("shape")) }
                             .getOrDefault(StickerCropShape.CIRCLE),
                         createdAt = o.optLong("createdAt", 0L)
@@ -306,12 +323,15 @@ class CollectorStorage(private val context: Context) {
         val arr = JSONArray(raw)
         buildList {
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
+                val o = arr.optJSONObject(i) ?: continue
+                val instanceId = o.optString("instanceId").takeIf { it.isNotBlank() } ?: continue
+                val stickerId = o.optString("stickerId").takeIf { it.isNotBlank() } ?: continue
+                val filePath = o.optString("filePath").takeIf { it.isNotBlank() } ?: continue
                 add(
                     PlacedSticker(
-                        instanceId = o.getString("instanceId"),
-                        stickerId = o.getString("stickerId"),
-                        filePath = o.getString("filePath"),
+                        instanceId = instanceId,
+                        stickerId = stickerId,
+                        filePath = filePath,
                         page = o.optInt("page", 0),
                         xFraction = o.optDouble("x", 0.5).toFloat().coerceIn(0.08f, 0.92f),
                         yFraction = o.optDouble("y", 0.42).toFloat().coerceIn(0.08f, 0.88f),

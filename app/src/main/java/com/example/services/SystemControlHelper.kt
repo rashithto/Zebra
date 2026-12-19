@@ -17,7 +17,7 @@ object SystemControlHelper {
 
     fun setTorch(context: Context, enable: Boolean): Boolean {
         return runCatching {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
             val cameraId = cm.cameraIdList.firstOrNull { id ->
                 cm.getCameraCharacteristics(id)
                     .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
@@ -48,32 +48,34 @@ object SystemControlHelper {
         }.getOrDefault(false)
     }
 
-    fun getVolumeFraction(context: Context): Float {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    fun getVolumeFraction(context: Context): Float = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0.5f
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        return (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max).coerceIn(0f, 1f)
-    }
+        (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max).coerceIn(0f, 1f)
+    }.getOrDefault(0.5f)
 
     fun setVolumeFraction(context: Context, fraction: Float) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val next = (fraction.coerceIn(0f, 1f) * max).toInt()
-        runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0) }
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val next = (fraction.coerceIn(0f, 1f) * max).toInt()
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+        }
     }
 
-    fun isDndEnabled(context: Context): Boolean {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        return nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
-    }
+    fun isDndEnabled(context: Context): Boolean = runCatching {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+    }.getOrDefault(false)
 
     fun toggleDnd(context: Context): Boolean {
         if (!PermissionHelper.hasDndPolicy(context)) {
             PermissionHelper.openPermissionSettings(context, com.example.data.PermissionKind.DND_POLICY)
             return false
         }
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val enable = nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
         return runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+            val enable = nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
             nm.setInterruptionFilter(
                 if (enable) NotificationManager.INTERRUPTION_FILTER_PRIORITY
                 else NotificationManager.INTERRUPTION_FILTER_ALL
@@ -127,7 +129,8 @@ object SystemControlHelper {
 
     fun getRingerMode(context: Context): Int {
         return runCatching {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return AudioManager.RINGER_MODE_NORMAL
             am.ringerMode
         }.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
     }
@@ -149,13 +152,13 @@ object SystemControlHelper {
             PermissionHelper.openPermissionSettings(context, com.example.data.PermissionKind.DND_POLICY)
             return false
         }
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val next = when (am.ringerMode) {
-            AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
-            AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
-            else -> AudioManager.RINGER_MODE_NORMAL
-        }
         return runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            val next = when (am.ringerMode) {
+                AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
+                AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
+                else -> AudioManager.RINGER_MODE_NORMAL
+            }
             am.ringerMode = next
             true
         }.getOrDefault(false)

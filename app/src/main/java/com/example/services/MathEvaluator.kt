@@ -6,7 +6,7 @@ import kotlin.math.abs
 object MathEvaluator {
     fun tryEvaluate(raw: String): String? {
         val expr = raw.replace(" ", "").replace("×", "*").replace("÷", "/")
-        if (expr.length < 3 || !expr.any { it in "+-*/" }) return null
+        if (expr.length < 3 || expr.length > 128 || !expr.any { it in "+-*/" }) return null
         if (!expr.all { it.isDigit() || it in "+-*/.()" }) return null
         return runCatching {
             val parser = Parser(expr)
@@ -22,19 +22,26 @@ object MathEvaluator {
 
     private class Parser(private val s: String) {
         private var pos = 0
+        private var depth = 0
 
         fun isAtEnd(): Boolean = pos >= s.length
 
         private fun peek(): Char? = if (pos < s.length) s[pos] else null
 
         fun parseExpression(): Double {
-            var x = parseTerm()
-            while (true) {
-                when (peek()) {
-                    '+' -> { pos++; x += parseTerm() }
-                    '-' -> { pos++; x -= parseTerm() }
-                    else -> return x
+            if (++depth > 48) error("depth")
+            return try {
+                var x = parseTerm()
+                while (true) {
+                    when (peek()) {
+                        '+' -> { pos++; x += parseTerm() }
+                        '-' -> { pos++; x -= parseTerm() }
+                        else -> break
+                    }
                 }
+                x
+            } finally {
+                depth--
             }
         }
 
@@ -55,17 +62,22 @@ object MathEvaluator {
         }
 
         private fun parseFactor(): Double {
-            return when (peek()) {
-                '+' -> { pos++; parseFactor() }
-                '-' -> { pos++; -parseFactor() }
-                '(' -> {
-                    pos++
-                    val v = parseExpression()
-                    if (peek() != ')') error("unclosed")
-                    pos++
-                    v
+            if (++depth > 48) error("depth")
+            return try {
+                when (peek()) {
+                    '+' -> { pos++; parseFactor() }
+                    '-' -> { pos++; -parseFactor() }
+                    '(' -> {
+                        pos++
+                        val v = parseExpression()
+                        if (peek() != ')') error("unclosed")
+                        pos++
+                        v
+                    }
+                    else -> parseNumber()
                 }
-                else -> parseNumber()
+            } finally {
+                depth--
             }
         }
 

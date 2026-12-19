@@ -1,6 +1,7 @@
 package com.example.services
 
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -22,6 +24,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -37,13 +40,17 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.compositionContext
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -155,19 +162,11 @@ object ControlPanelOverlayManager {
         if (svc != null) {
             svc.showPanel(initialTab)
         } else {
-            runCatching {
-                val intent = Intent(appCtx, ControlPanelOverlayService::class.java).apply {
-                    action = ControlPanelOverlayService.ACTION_OPEN_PANEL
-                    putExtra(ControlPanelOverlayService.EXTRA_INITIAL_TAB, initialTab)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    appCtx.startForegroundService(intent)
-                } else {
-                    appCtx.startService(intent)
-                }
-            }.onFailure {
-                Log.d(TAG, "Failed to start ControlPanelOverlayService: ${it.message}")
+            val intent = Intent(appCtx, ControlPanelOverlayService::class.java).apply {
+                action = ControlPanelOverlayService.ACTION_OPEN_PANEL
+                putExtra(ControlPanelOverlayService.EXTRA_INITIAL_TAB, initialTab)
             }
+            startForegroundServiceSafe(appCtx, intent)
         }
     }
 
@@ -184,15 +183,24 @@ object ControlPanelOverlayManager {
     }
 
     private fun startService(context: Context) {
-        runCatching {
-            val intent = Intent(context, ControlPanelOverlayService::class.java)
+        startForegroundServiceSafe(context, Intent(context, ControlPanelOverlayService::class.java))
+    }
+
+    private fun startForegroundServiceSafe(context: Context, intent: Intent) {
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
-        }.onFailure {
-            Log.d(TAG, "Failed to start overlay foreground service: ${it.message}")
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "FGS start blocked in background: ${e.message}")
+            } else if (e is SecurityException) {
+                Log.w(TAG, "FGS start denied by security policy: ${e.message}")
+            } else {
+                Log.d(TAG, "Failed to start ControlPanelOverlayService: ${e.message}")
+            }
         }
     }
 
@@ -257,7 +265,10 @@ class ControlPanelOverlayService : Service() {
     private var stripView: EdgeStripView? = null
     private var handleView: FloatingHandleView? = null
     private var panelContainer: FrameLayout? = null
+    private var panelComposeView: ComposeView? = null
     private var panelLifecycleOwner: OverlayLifecycleOwner? = null
+    private var panelRecomposer: Recomposer? = null
+    private var panelRecomposerScope: CoroutineScope? = null
     private var panelAnimatingOut = false
     private val closeTriggerFlow = MutableStateFlow(0)
 
@@ -300,8 +311,15 @@ class ControlPanelOverlayService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
         }
         runCatching {
-            registerReceiver(screenReceiver, filter)
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             screenReceiverRegistered = true
+        }.onFailure {
+            Log.w(TAG, "Failed registering screen receiver: ${it.message}")
         }
 
         scope.launch {
@@ -318,6 +336,7 @@ class ControlPanelOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafe()
         if (!ControlPanelOverlayManager.canShowOverlay(this)) {
             Log.d(TAG, "onStartCommand aborted: missing overlay/accessibility permission")
             stopSelf()
@@ -381,7 +400,11 @@ class ControlPanelOverlayService : Service() {
             return a11yCtx to a11yWm
         }
         if (PermissionHelper.hasOverlayPermission(this)) {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            if (wm == null) {
+                ControlPanelOverlayManager.setWindowMode("OFF")
+                return null
+            }
             attachedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
@@ -395,33 +418,70 @@ class ControlPanelOverlayService : Service() {
         return null
     }
 
-    private fun startForegroundSafe() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = "launch_control_panel_overlay"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    channelId,
-                    getString(R.string.overlay_panel_channel_name),
-                    NotificationManager.IMPORTANCE_MIN
-                ).apply { setShowBadge(false) }
-            )
+    private fun canAddOverlayViewNow(): Boolean {
+        return if (attachedType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+            LaunchAccessibilityService.isAvailable()
+        } else {
+            Settings.canDrawOverlays(this)
         }
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val notif = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(getString(R.string.overlay_panel_notification_title))
-            .setContentText(getString(R.string.overlay_panel_notification_text))
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setOngoing(true)
-            .setContentIntent(pi)
-            .build()
-        runCatching { startForeground(1105, notif) }
+    }
+
+    private fun safeRemoveView(view: View?) {
+        if (view == null) return
+        val wm = attachedWm ?: return
+        if (!view.isAttachedToWindow) return
+        try {
+            wm.removeView(view)
+        } catch (e: IllegalStateException) {
+            Log.d(TAG, "removeView skipped (not attached): ${e.message}")
+        } catch (e: IllegalArgumentException) {
+            Log.d(TAG, "removeView skipped (invalid view): ${e.message}")
+        } catch (e: Exception) {
+            Log.d(TAG, "removeView failed: ${e.message}")
+        }
+    }
+
+    private fun startForegroundSafe() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = "launch_control_panel_overlay"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        channelId,
+                        getString(R.string.overlay_panel_channel_name),
+                        NotificationManager.IMPORTANCE_MIN
+                    ).apply { setShowBadge(false) }
+                )
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(getString(R.string.overlay_panel_notification_title))
+                .setContentText(getString(R.string.overlay_panel_notification_text))
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setOngoing(true)
+                .setContentIntent(pi)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(1105, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(1105, notif)
+            }
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "startForeground not allowed: ${e.message}")
+            } else if (e is SecurityException) {
+                Log.w(TAG, "startForeground security error: ${e.message}")
+            } else {
+                Log.w(TAG, "startForeground failed: ${e.message}")
+            }
+        }
     }
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
@@ -483,10 +543,25 @@ class ControlPanelOverlayService : Service() {
                         enableTwoFinger = currentSettings.overlayEdgeStripTwoFingerSwipe
                     )
                 }
-                stripView = view
-                runCatching { wm.addView(view, stripLp) }.onFailure {
-                    Log.d(TAG, "Failed adding edge strip: ${it.message}")
-                    stripView = null
+                if (!canAddOverlayViewNow()) {
+                    Log.d(TAG, "Skipping edge strip addView: overlay permission unavailable")
+                } else {
+                    stripView = view
+                    try {
+                        wm.addView(view, stripLp)
+                    } catch (e: WindowManager.BadTokenException) {
+                        Log.w(TAG, "BadTokenException adding edge strip: ${e.message}")
+                        stripView = null
+                    } catch (e: IllegalStateException) {
+                        Log.w(TAG, "IllegalStateException adding edge strip: ${e.message}")
+                        stripView = null
+                    } catch (e: SecurityException) {
+                        Log.w(TAG, "SecurityException adding edge strip: ${e.message}")
+                        stripView = null
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Failed adding edge strip: ${e.message}")
+                        stripView = null
+                    }
                 }
             } else {
                 existing.updateConfig(
@@ -494,12 +569,14 @@ class ControlPanelOverlayService : Service() {
                     enableDoubleTap = currentSettings.overlayEdgeStripDoubleTap,
                     enableTwoFinger = currentSettings.overlayEdgeStripTwoFingerSwipe
                 )
-                runCatching { wm.updateViewLayout(existing, stripLp) }.onFailure {
-                    Log.d(TAG, "Failed updating edge strip: ${it.message}")
+                if (existing.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(existing, stripLp) }.onFailure {
+                        Log.d(TAG, "Failed updating edge strip: ${it.message}")
+                    }
                 }
             }
         } else {
-            stripView?.let { v -> runCatching { attachedWm?.removeView(v) } }
+            safeRemoveView(stripView)
             stripView = null
         }
 
@@ -526,19 +603,36 @@ class ControlPanelOverlayService : Service() {
                     }
                     setAutoHide(currentSettings.overlayFloatingHandleAutoHide)
                 }
-                handleView = view
-                runCatching { wm.addView(view, handleLp) }.onFailure {
-                    Log.d(TAG, "Failed adding floating handle: ${it.message}")
-                    handleView = null
+                if (!canAddOverlayViewNow()) {
+                    Log.d(TAG, "Skipping floating handle addView: overlay permission unavailable")
+                } else {
+                    handleView = view
+                    try {
+                        wm.addView(view, handleLp)
+                    } catch (e: WindowManager.BadTokenException) {
+                        Log.w(TAG, "BadTokenException adding floating handle: ${e.message}")
+                        handleView = null
+                    } catch (e: IllegalStateException) {
+                        Log.w(TAG, "IllegalStateException adding floating handle: ${e.message}")
+                        handleView = null
+                    } catch (e: SecurityException) {
+                        Log.w(TAG, "SecurityException adding floating handle: ${e.message}")
+                        handleView = null
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Failed adding floating handle: ${e.message}")
+                        handleView = null
+                    }
                 }
             } else {
                 existing.setAutoHide(currentSettings.overlayFloatingHandleAutoHide)
-                runCatching { wm.updateViewLayout(existing, handleLp) }.onFailure {
-                    Log.d(TAG, "Failed updating floating handle: ${it.message}")
+                if (existing.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(existing, handleLp) }.onFailure {
+                        Log.d(TAG, "Failed updating floating handle: ${it.message}")
+                    }
                 }
             }
         } else {
-            handleView?.let { v -> runCatching { attachedWm?.removeView(v) } }
+            safeRemoveView(handleView)
             handleView = null
         }
 
@@ -588,16 +682,16 @@ class ControlPanelOverlayService : Service() {
     }
 
     private fun removeTriggerWindows() {
-        stripView?.let { v -> runCatching { attachedWm?.removeView(v) } }
+        safeRemoveView(stripView)
         stripView = null
-        handleView?.let { v -> runCatching { attachedWm?.removeView(v) } }
+        safeRemoveView(handleView)
         handleView = null
     }
 
     fun showPanel(initialTab: String = "CONTROLS") {
         if (panelContainer != null) return
         val host = resolveOverlayHost()
-        if (host == null) {
+        if (host == null || !canAddOverlayViewNow()) {
             Log.d(TAG, "showPanel aborted: no overlay permission")
             return
         }
@@ -609,6 +703,16 @@ class ControlPanelOverlayService : Service() {
 
         val owner = OverlayLifecycleOwner().apply { onCreate() }
         panelLifecycleOwner = owner
+
+        val uiContext = AndroidUiDispatcher.CurrentThread
+        val recomposerScope = CoroutineScope(uiContext + SupervisorJob())
+        val recomposer = Recomposer(uiContext)
+        panelRecomposerScope = recomposerScope
+        panelRecomposer = recomposer
+        recomposerScope.launch {
+            runCatching { recomposer.runRecomposeAndApplyChanges() }
+                .onFailure { Log.w(TAG, "Overlay recomposer stopped: ${it.message}") }
+        }
 
         val container = object : FrameLayout(ctx) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -622,12 +726,14 @@ class ControlPanelOverlayService : Service() {
         container.setViewTreeLifecycleOwner(owner)
         container.setViewTreeViewModelStoreOwner(owner)
         container.setViewTreeSavedStateRegistryOwner(owner)
+        container.compositionContext = recomposer
 
         val composeView = ComposeView(ctx).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setViewTreeLifecycleOwner(owner)
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
+            compositionContext = recomposer
             setContent {
                 val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = currentSettings)
                 val liveState by liveMonitor.state.collectAsStateWithLifecycle()
@@ -748,15 +854,31 @@ class ControlPanelOverlayService : Service() {
         }
 
         panelContainer = container
+        panelComposeView = composeView
         ControlPanelOverlayManager.setPanelOpenState(true)
         updateTriggerVisibility()
 
-        runCatching {
+        if (!canAddOverlayViewNow()) {
+            Log.w(TAG, "Overlay permission revoked before addView")
+            hidePanelImmediate()
+            return
+        }
+
+        try {
             wm.addView(container, lp)
             owner.onStartResume()
             Log.d(TAG, "Opened Control Panel overlay (type=$attachedType)")
-        }.onFailure {
-            Log.d(TAG, "Failed adding Control Panel overlay: ${it.message}")
+        } catch (e: WindowManager.BadTokenException) {
+            Log.w(TAG, "BadTokenException adding Control Panel overlay: ${e.message}")
+            hidePanelImmediate()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "IllegalStateException adding Control Panel overlay: ${e.message}")
+            hidePanelImmediate()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException adding Control Panel overlay: ${e.message}")
+            hidePanelImmediate()
+        } catch (e: Exception) {
+            Log.d(TAG, "Failed adding Control Panel overlay: ${e.message}")
             hidePanelImmediate()
         }
     }
@@ -774,11 +896,29 @@ class ControlPanelOverlayService : Service() {
     fun hidePanelImmediate() {
         panelAnimatingOut = false
         val container = panelContainer
+        val composeView = panelComposeView
         panelContainer = null
-        if (container != null) {
-            runCatching { attachedWm?.removeView(container) }
-        }
-        panelLifecycleOwner?.onPauseStopDestroy()
+        panelComposeView = null
+
+        safeRemoveView(container)
+
+        runCatching { composeView?.disposeComposition() }
+        composeView?.setViewTreeLifecycleOwner(null)
+        composeView?.setViewTreeViewModelStoreOwner(null)
+        composeView?.setViewTreeSavedStateRegistryOwner(null)
+        composeView?.compositionContext = null
+
+        container?.setViewTreeLifecycleOwner(null)
+        container?.setViewTreeViewModelStoreOwner(null)
+        container?.setViewTreeSavedStateRegistryOwner(null)
+        container?.compositionContext = null
+
+        runCatching { panelRecomposer?.cancel() }
+        panelRecomposer = null
+        runCatching { panelRecomposerScope?.cancel() }
+        panelRecomposerScope = null
+
+        runCatching { panelLifecycleOwner?.onPauseStopDestroy() }
         panelLifecycleOwner = null
         liveMonitor.stop()
         ControlPanelOverlayManager.setPanelOpenState(false)
@@ -863,7 +1003,7 @@ class ControlPanelOverlayService : Service() {
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     if (enableTwoFinger && event.pointerCount >= 2) {
-                        twoFingerStartY = (event.getY(0) + event.getY(1)) / 2f
+                        runCatching { twoFingerStartY = (event.getY(0) + event.getY(1)) / 2f }
                     }
                     return true
                 }
@@ -871,8 +1011,8 @@ class ControlPanelOverlayService : Service() {
                     if (triggered) return true
                     val threshold = swipeThresholdPx()
                     if (enableTwoFinger && event.pointerCount >= 2) {
-                        val avgY = (event.getY(0) + event.getY(1)) / 2f
-                        if (avgY - twoFingerStartY > threshold) {
+                        val avgY = runCatching { (event.getY(0) + event.getY(1)) / 2f }.getOrNull()
+                        if (avgY != null && avgY - twoFingerStartY > threshold) {
                             triggered = true
                             onTriggerOpen?.invoke()
                             return true

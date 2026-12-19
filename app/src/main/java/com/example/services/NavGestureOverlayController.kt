@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import com.example.data.LauncherSettings
 import com.example.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +40,8 @@ private const val NAV_TAG = "LaunchNavGesture"
 class NavGestureOverlayController(private val service: AccessibilityService) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val windowManager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val windowManager: WindowManager? =
+        runCatching { service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager }.getOrNull()
     private val settingsStore = SettingsStore(service.applicationContext)
 
     private var currentSettings = LauncherSettings()
@@ -72,8 +74,15 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
             addAction(Intent.ACTION_SCREEN_ON)
         }
         runCatching {
-            service.registerReceiver(screenReceiver, filter)
+            ContextCompat.registerReceiver(
+                service,
+                screenReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             screenReceiverRegistered = true
+        }.onFailure {
+            Log.w(NAV_TAG, "Failed registering screen receiver: ${it.message}")
         }
         scope.launch {
             settingsStore.settingsFlow.collectLatest { s ->
@@ -98,10 +107,13 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
         Log.d(NAV_TAG, "NavGestureOverlayController stopped")
     }
 
-    private fun dp(v: Float): Int = (v * service.resources.displayMetrics.density).toInt()
+    private fun dp(v: Float): Int = runCatching {
+        (v * service.resources.displayMetrics.density).toInt()
+    }.getOrDefault(v.toInt())
 
-    private fun isLandscape(): Boolean =
+    private fun isLandscape(): Boolean = runCatching {
         service.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }.getOrDefault(false)
 
     private fun shouldHideAll(): Boolean {
         if (!currentSettings.navGesturesEnabled) return true
@@ -120,13 +132,48 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
         ) View.GONE else View.VISIBLE
     }
 
+    private fun safeAddView(wm: WindowManager, view: View, lp: WindowManager.LayoutParams, label: String): Boolean {
+        if (!LaunchAccessibilityService.isAvailable()) return false
+        return try {
+            wm.addView(view, lp)
+            true
+        } catch (e: WindowManager.BadTokenException) {
+            Log.w(NAV_TAG, "BadTokenException adding $label: ${e.message}")
+            false
+        } catch (e: IllegalStateException) {
+            Log.w(NAV_TAG, "IllegalStateException adding $label: ${e.message}")
+            false
+        } catch (e: SecurityException) {
+            Log.w(NAV_TAG, "SecurityException adding $label: ${e.message}")
+            false
+        } catch (e: Exception) {
+            Log.d(NAV_TAG, "Failed adding $label: ${e.message}")
+            false
+        }
+    }
+
+    private fun safeRemoveView(view: View?) {
+        if (view == null) return
+        val wm = windowManager ?: return
+        if (!view.isAttachedToWindow) return
+        try {
+            wm.removeView(view)
+        } catch (e: IllegalStateException) {
+            Log.d(NAV_TAG, "removeView skipped: ${e.message}")
+        } catch (e: Exception) {
+            Log.d(NAV_TAG, "removeView failed: ${e.message}")
+        }
+    }
+
     private fun syncStrips() {
-        if (!currentSettings.navGesturesEnabled) {
+        val wm = windowManager
+        if (!currentSettings.navGesturesEnabled || wm == null || !LaunchAccessibilityService.isAvailable()) {
             removeAllStrips()
             return
         }
 
-        val screenH = service.resources.displayMetrics.heightPixels
+        val screenH = runCatching { service.resources.displayMetrics.heightPixels }.getOrDefault(0)
+        if (screenH <= 0) return
         val sideW = dp(currentSettings.navGestureSideWidthDp.toFloat())
         val sideH = (screenH * 0.68f).toInt().coerceAtLeast(dp(180f))
         val bottomH = dp(currentSettings.navGestureBottomHeightDp.toFloat())
@@ -153,17 +200,17 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
                     onBack = { performNavAction(AccessibilityService.GLOBAL_ACTION_BACK, "LEFT_BACK") }
                     onImeChanged = ::handleImeChanged
                 }
-                leftStrip = view
-                runCatching { windowManager.addView(view, lp) }.onFailure {
-                    Log.d(NAV_TAG, "Failed adding left strip: ${it.message}")
-                    leftStrip = null
+                if (safeAddView(wm, view, lp, "left strip")) {
+                    leftStrip = view
                 }
             } else {
                 existing.sensitivity = currentSettings.navGestureSensitivity
-                runCatching { windowManager.updateViewLayout(existing, lp) }
+                if (existing.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(existing, lp) }
+                }
             }
         } else {
-            leftStrip?.let { v -> runCatching { windowManager.removeView(v) } }
+            safeRemoveView(leftStrip)
             leftStrip = null
         }
 
@@ -186,17 +233,17 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
                     onBack = { performNavAction(AccessibilityService.GLOBAL_ACTION_BACK, "RIGHT_BACK") }
                     onImeChanged = ::handleImeChanged
                 }
-                rightStrip = view
-                runCatching { windowManager.addView(view, lp) }.onFailure {
-                    Log.d(NAV_TAG, "Failed adding right strip: ${it.message}")
-                    rightStrip = null
+                if (safeAddView(wm, view, lp, "right strip")) {
+                    rightStrip = view
                 }
             } else {
                 existing.sensitivity = currentSettings.navGestureSensitivity
-                runCatching { windowManager.updateViewLayout(existing, lp) }
+                if (existing.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(existing, lp) }
+                }
             }
         } else {
-            rightStrip?.let { v -> runCatching { windowManager.removeView(v) } }
+            safeRemoveView(rightStrip)
             rightStrip = null
         }
 
@@ -221,19 +268,19 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
                     onRecents = { performNavAction(AccessibilityService.GLOBAL_ACTION_RECENTS, "BOTTOM_RECENTS") }
                     onImeChanged = ::handleImeChanged
                 }
-                bottomStrip = view
-                runCatching { windowManager.addView(view, lp) }.onFailure {
-                    Log.d(NAV_TAG, "Failed adding bottom strip: ${it.message}")
-                    bottomStrip = null
+                if (safeAddView(wm, view, lp, "bottom strip")) {
+                    bottomStrip = view
                 }
             } else {
                 existing.sensitivity = currentSettings.navGestureSensitivity
                 existing.enableHome = currentSettings.navGestureBottomHome
                 existing.enableRecents = currentSettings.navGestureBottomRecents
-                runCatching { windowManager.updateViewLayout(existing, lp) }
+                if (existing.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(existing, lp) }
+                }
             }
         } else {
-            bottomStrip?.let { v -> runCatching { windowManager.removeView(v) } }
+            safeRemoveView(bottomStrip)
             bottomStrip = null
         }
 
@@ -267,11 +314,11 @@ class NavGestureOverlayController(private val service: AccessibilityService) {
     }
 
     private fun removeAllStrips() {
-        leftStrip?.let { v -> runCatching { windowManager.removeView(v) } }
+        safeRemoveView(leftStrip)
         leftStrip = null
-        rightStrip?.let { v -> runCatching { windowManager.removeView(v) } }
+        safeRemoveView(rightStrip)
         rightStrip = null
-        bottomStrip?.let { v -> runCatching { windowManager.removeView(v) } }
+        safeRemoveView(bottomStrip)
         bottomStrip = null
     }
 

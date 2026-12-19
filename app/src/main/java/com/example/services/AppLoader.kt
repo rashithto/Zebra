@@ -32,8 +32,8 @@ import kotlinx.coroutines.withContext
 
 /** Loads installed launchable apps across personal & work profiles with LRU bitmap & monochrome glyph caching for 120Hz scrolling. */
 class AppLoader(private val context: Context) {
-    private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
-    private val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
+    private val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
+    private val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
     private val iconCache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -52,7 +52,7 @@ class AppLoader(private val context: Context) {
     suspend fun loadInstalledApps(includeUsage: Boolean = true): List<AppInfo> = withContext(Dispatchers.IO) {
         val usageMap = if (includeUsage) loadUsageTimes() else emptyMap()
         val myUser = Process.myUserHandle()
-        val profiles: List<UserHandle> = runCatching { userManager.userProfiles }.getOrDefault(listOf(myUser))
+        val profiles: List<UserHandle> = runCatching { userManager?.userProfiles }.getOrNull() ?: listOf(myUser)
         val densityDpi = context.resources.displayMetrics.densityDpi
         val results = mutableListOf<AppInfo>()
 
@@ -62,16 +62,18 @@ class AppLoader(private val context: Context) {
         var letterCount = 0
 
         profiles.forEach { profile ->
-            val serial = runCatching { userManager.getSerialNumberForUser(profile) }.getOrDefault(0L)
+            val serial = runCatching { userManager?.getSerialNumberForUser(profile) }.getOrNull() ?: 0L
             val isWork = profile != myUser
             val activities = runCatching {
-                launcherApps.getActivityList(null, profile)
-            }.getOrDefault(emptyList())
+                launcherApps?.getActivityList(null, profile)
+            }.getOrNull().orEmpty()
 
             activities.forEach { info ->
-                val pkg = info.applicationInfo.packageName
+                val pkg = runCatching { info?.applicationInfo?.packageName }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: return@forEach
                 if (pkg == context.packageName) return@forEach
-                val activityName = info.name
+                val activityName = runCatching { info.name }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: return@forEach
                 val key = "$pkg|$activityName|$serial"
                 val cacheKey = "$key|v3"
 
@@ -136,8 +138,9 @@ class AppLoader(private val context: Context) {
 
     fun launchApp(app: AppInfo): Boolean {
         return runCatching {
+            val la = launcherApps ?: error("LauncherApps unavailable")
             val user = app.userHandle ?: Process.myUserHandle()
-            launcherApps.startMainActivity(
+            la.startMainActivity(
                 ComponentName(app.packageName, app.activityName),
                 user,
                 null,
@@ -157,7 +160,8 @@ class AppLoader(private val context: Context) {
     }
 
     fun getAppShortcuts(app: AppInfo): List<AppShortcutItem> {
-        if (!launcherApps.hasShortcutHostPermission()) return emptyList()
+        val la = launcherApps ?: return emptyList()
+        if (!runCatching { la.hasShortcutHostPermission() }.getOrDefault(false)) return emptyList()
         val user = app.userHandle ?: Process.myUserHandle()
         return runCatching {
             val query = LauncherApps.ShortcutQuery().apply {
@@ -167,11 +171,13 @@ class AppLoader(private val context: Context) {
                 )
                 setPackage(app.packageName)
             }
-            launcherApps.getShortcuts(query, user)?.take(4)?.map { s ->
+            la.getShortcuts(query, user)?.take(4)?.mapNotNull { s ->
+                val sPkg = s?.`package`?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val sId = s.id?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 AppShortcutItem(
-                    id = s.id,
-                    packageName = s.`package`,
-                    label = s.shortLabel?.toString() ?: s.longLabel?.toString() ?: s.id,
+                    id = sId,
+                    packageName = sPkg,
+                    label = s.shortLabel?.toString() ?: s.longLabel?.toString() ?: sId,
                     userHandle = s.userHandle
                 )
             }.orEmpty()
@@ -179,9 +185,10 @@ class AppLoader(private val context: Context) {
     }
 
     fun startShortcut(item: AppShortcutItem): Boolean {
+        val la = launcherApps ?: return false
         val user = item.userHandle ?: Process.myUserHandle()
         return runCatching {
-            launcherApps.startShortcut(item.packageName, item.id, null, null, user)
+            la.startShortcut(item.packageName, item.id, null, null, user)
             true
         }.getOrDefault(false)
     }
@@ -247,7 +254,7 @@ class AppLoader(private val context: Context) {
     private fun loadUsageTimes(): Map<String, Long> {
         if (!PermissionHelper.hasUsageAccess(context)) return emptyMap()
         return runCatching {
-            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return emptyMap()
             val now = System.currentTimeMillis()
             val stats = usm.queryUsageStats(
                 UsageStatsManager.INTERVAL_WEEKLY,
@@ -256,22 +263,24 @@ class AppLoader(private val context: Context) {
             ) ?: return emptyMap()
             val map = mutableMapOf<String, Long>()
             stats.forEach { s ->
-                map[s.packageName] = (map[s.packageName] ?: 0L) + s.totalTimeInForeground
+                val pkg = s?.packageName?.takeIf { it.isNotBlank() } ?: return@forEach
+                map[pkg] = (map[pkg] ?: 0L) + s.totalTimeInForeground
             }
             map
         }.getOrDefault(emptyMap())
     }
 
     fun registerPackageCallback(callback: LauncherApps.Callback) {
-        runCatching { launcherApps.registerCallback(callback) }
+        runCatching { launcherApps?.registerCallback(callback) }
     }
 
     fun unregisterPackageCallback(callback: LauncherApps.Callback) {
-        runCatching { launcherApps.unregisterCallback(callback) }
+        runCatching { launcherApps?.unregisterCallback(callback) }
     }
 
     private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val safeSize = sizePx.coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)
@@ -283,7 +292,9 @@ class AppLoader(private val context: Context) {
 
     /** Shared glyph extractor so icon packs go through the exact same silhouette/anti-blob checks. */
     fun extractGlyphFromBitmap(src: Bitmap, sizePx: Int = 128): Bitmap? {
-        val scaled = Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
+        if (src.width <= 0 || src.height <= 0) return null
+        val safeSize = sizePx.coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(src, safeSize, safeSize, true)
         return convertBitmapToWhiteSilhouette(scaled)
     }
 

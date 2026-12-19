@@ -18,11 +18,11 @@ import com.example.data.PermissionStatus
 
 object PermissionHelper {
 
-    fun isDefaultHome(context: Context): Boolean {
+    fun isDefaultHome(context: Context): Boolean = runCatching {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val resolveInfo = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-        return resolveInfo?.activityInfo?.packageName == context.packageName
-    }
+        resolveInfo?.activityInfo?.packageName == context.packageName
+    }.getOrDefault(false)
 
     fun hasAccessibility(context: Context): Boolean {
         if (LaunchAccessibilityService.isAvailable()) return true
@@ -45,14 +45,14 @@ object PermissionHelper {
     fun hasWriteSettings(context: Context): Boolean =
         runCatching { Settings.System.canWrite(context) }.getOrDefault(false)
 
-    fun hasDndPolicy(context: Context): Boolean {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        return runCatching { nm.isNotificationPolicyAccessGranted }.getOrDefault(false)
-    }
+    fun hasDndPolicy(context: Context): Boolean = runCatching {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        nm.isNotificationPolicyAccessGranted
+    }.getOrDefault(false)
 
     fun hasUsageAccess(context: Context): Boolean {
         return runCatching {
-            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
             val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 appOps.unsafeCheckOpNoThrow(
                     AppOpsManager.OPSTR_GET_USAGE_STATS,
@@ -71,21 +71,26 @@ object PermissionHelper {
         }.getOrDefault(false)
     }
 
-    fun hasContacts(context: Context): Boolean =
+    fun hasContacts(context: Context): Boolean = runCatching {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
             PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
 
-    fun hasLocation(context: Context): Boolean =
+    fun hasLocation(context: Context): Boolean = runCatching {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
 
-    fun hasMicrophone(context: Context): Boolean =
+    fun hasMicrophone(context: Context): Boolean = runCatching {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
 
     fun hasBluetooth(context: Context): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
-            PackageManager.PERMISSION_GRANTED
+        runCatching {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
     } else {
         true
     }
