@@ -298,6 +298,18 @@ class SettingsStore(private val context: Context) {
             put("lastAutoBackupMillis", s.lastAutoBackupMillis)
             put("lastAutoBackupStatus", s.lastAutoBackupStatus)
             put("autoBackupPermissionRevoked", s.autoBackupPermissionRevoked)
+            put("materialStyle", s.materialStyle.name)
+            put("glowMode", s.glowMode.name)
+            put("glowColorHex", s.glowColorHex)
+            put("cornerShapeMode", s.cornerShapeMode.name)
+            put("dockMode", s.dockMode.name)
+            put("dockHiddenPagesCsv", s.dockHiddenPagesCsv)
+            put("drawerAutoKeyboard", s.drawerAutoKeyboard)
+            put("drawerFoldersEnabled", s.drawerFoldersEnabled)
+            put("onlineCategoryLookupEnabled", s.onlineCategoryLookupEnabled)
+            put("onlineAlbumArtEnabled", s.onlineAlbumArtEnabled)
+            put("recentWidgetsCsv", s.recentWidgetsCsv)
+            put("twoFingerPrivateSpaceEnabled", s.twoFingerPrivateSpaceEnabled)
         }.toString()
 
         fun parseSettings(raw: String?): LauncherSettings {
@@ -497,7 +509,19 @@ class SettingsStore(private val context: Context) {
                     autoBackupIntervalHours = o.optInt("autoBackupIntervalHours", 0).coerceIn(0, 168),
                     lastAutoBackupMillis = o.optLong("lastAutoBackupMillis", 0L),
                     lastAutoBackupStatus = o.optString("lastAutoBackupStatus", "Never"),
-                    autoBackupPermissionRevoked = o.optBoolean("autoBackupPermissionRevoked", false)
+                    autoBackupPermissionRevoked = o.optBoolean("autoBackupPermissionRevoked", false),
+                    materialStyle = enumOr(o.optString("materialStyle"), SurfaceMaterialStyle.STANDARD),
+                    glowMode = enumOr(o.optString("glowMode"), GlowMode.OFF),
+                    glowColorHex = o.optLong("glowColorHex", 0xFFD71921),
+                    cornerShapeMode = enumOr(o.optString("cornerShapeMode"), CornerShapeMode.ROUND),
+                    dockMode = enumOr(o.optString("dockMode"), DockMode.APPS_ONLY),
+                    dockHiddenPagesCsv = o.optString("dockHiddenPagesCsv", ""),
+                    drawerAutoKeyboard = o.optBoolean("drawerAutoKeyboard", false),
+                    drawerFoldersEnabled = o.optBoolean("drawerFoldersEnabled", false),
+                    onlineCategoryLookupEnabled = o.optBoolean("onlineCategoryLookupEnabled", false),
+                    onlineAlbumArtEnabled = o.optBoolean("onlineAlbumArtEnabled", false),
+                    recentWidgetsCsv = o.optString("recentWidgetsCsv", ""),
+                    twoFingerPrivateSpaceEnabled = o.optBoolean("twoFingerPrivateSpaceEnabled", false)
                 )
             }.getOrDefault(LauncherSettings())
         }

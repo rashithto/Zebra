@@ -129,6 +129,15 @@ import com.example.ui.theme.LaunchTokens
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.SpaceMonoFontFamily
 import com.example.ui.theme.toFontFamily
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import com.example.data.FolderEntity
+import com.example.data.SurfaceMaterialStyle
+import com.example.ui.components.applyIdleBackgroundBlur
 import kotlinx.coroutines.launch
 
 private val ALPHABET = (listOf("#") + ('A'..'Z').map { it.toString() })
@@ -161,7 +170,9 @@ fun AppDrawerSheet(
     onRecordSearch: (String) -> Unit = {},
     onClearRecentSearches: () -> Unit = {},
     onOpenClockScreen: () -> Unit = {},
-    onClearRecentsRequested: () -> Unit = {}
+    onClearRecentsRequested: () -> Unit = {},
+    folders: List<FolderEntity> = emptyList(),
+    onOpenFolder: (Long) -> Unit = {}
 ) {
     val palette = LaunchTokens.palette
     val context = LocalContext.current
@@ -287,20 +298,46 @@ fun AppDrawerSheet(
     val searchAtBottom = settings.searchBarPosition == SearchBarPosition.BOTTOM
     val railOnLeft = settings.drawerRailSide == DrawerRailSide.LEFT
 
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(settings.drawerAutoKeyboard) {
+        if (settings.drawerAutoKeyboard) {
+            kotlinx.coroutines.delay(120L)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    val drawerIsScrolling = gridState.isScrollInProgress || listState.isScrollInProgress
+    val shouldBlurDrawer = !settings.performanceMode &&
+        !palette.performanceReduced &&
+        (settings.drawerBackgroundStyle == DrawerBackgroundStyle.BLUR ||
+            settings.materialStyle != SurfaceMaterialStyle.STANDARD)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(drawerBg)
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .imePadding()
     ) {
-        if (settings.drawerBackgroundStyle == DrawerBackgroundStyle.SOLID) {
-            DotGridBackground(
-                modifier = Modifier.fillMaxSize(),
-                dotColor = palette.dotSubtle.copy(alpha = settings.dotGridOpacity.coerceIn(0f, 1f)),
-                spacing = settings.dotGridSpacingDp.coerceIn(10, 40).dp
-            )
+        // Blur/glass applies strictly to the background layer — never to foreground icons or text.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(drawerBg)
+                .applyIdleBackgroundBlur(
+                    enabled = shouldBlurDrawer && settings.drawerBlurOnOpenEnabled,
+                    isInteracting = drawerIsScrolling,
+                    radiusPx = 28f,
+                    useLiquidShader = settings.materialStyle == SurfaceMaterialStyle.LIQUID_GLASS
+                )
+        ) {
+            if (settings.drawerBackgroundStyle == DrawerBackgroundStyle.SOLID) {
+                DotGridBackground(
+                    modifier = Modifier.fillMaxSize(),
+                    dotColor = palette.dotSubtle.copy(alpha = settings.dotGridOpacity.coerceIn(0f, 1f)),
+                    spacing = settings.dotGridSpacingDp.coerceIn(10, 40).dp
+                )
+            }
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -414,6 +451,16 @@ fun AppDrawerSheet(
                                 value = searchQuery,
                                 onValueChange = onSearchChange,
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        val first = filteredApps.firstOrNull()
+                                        if (first != null) {
+                                            if (settings.recentSearchesEnabled && searchQuery.isNotBlank()) onRecordSearch(searchQuery)
+                                            onLaunchApp(first)
+                                        }
+                                    }
+                                ),
                                 textStyle = TextStyle(
                                     fontFamily = SpaceGroteskFontFamily,
                                     fontSize = 15.sp,
@@ -422,6 +469,7 @@ fun AppDrawerSheet(
                                 cursorBrush = SolidColor(palette.accent),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
                                     .testTag("drawer_search_input")
                             )
                         }
@@ -525,6 +573,23 @@ fun AppDrawerSheet(
             }
 
             // Category tabs (Social, Games, Tools, Media, Shopping, Custom, Work) when enabled
+            if (settings.drawerFoldersEnabled && folders.isNotEmpty() && searchQuery.isEmpty() && !showHiddenMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    folders.forEach { folder ->
+                        MonoPillChip(
+                            label = "📁 ${folder.name}",
+                            selected = false,
+                            onClick = { onOpenFolder(folder.id) }
+                        )
+                    }
+                }
+            }
             if (categoryTabs.isNotEmpty() && searchQuery.isEmpty() && !showHiddenMode) {
                 Row(
                     modifier = Modifier

@@ -130,9 +130,13 @@ import com.example.data.IconGestureAction
 import com.example.data.LauncherExtrasState
 import com.example.data.CaptureItem
 import com.example.data.PlacedSticker
+import com.example.data.SurfaceMaterialStyle
 import com.example.services.AppMetaHelper
 import com.example.services.AwayTimeState
 import com.example.services.LiveSystemState
+import com.example.services.OnlineCategoryLookup
+import com.example.services.PrivateSpaceHelper
+import com.example.ui.components.styledSurface
 import com.example.services.PrivacyState
 import com.example.services.LaunchAccessibilityService
 import com.example.services.PermissionHelper
@@ -340,6 +344,21 @@ fun HomeScreen(
     var batchSelectMode by remember(isEditMode) { mutableStateOf(false) }
     var selectedItemIds by remember(isEditMode) { mutableStateOf<Set<Long>>(emptySet()) }
     var selectedWidgetIds by remember(isEditMode) { mutableStateOf<Set<Long>>(emptySet()) }
+    var expandedDockPanel by remember { mutableStateOf<DockPanelType?>(null) }
+    var showGlassHomeMenu by remember { mutableStateOf(false) }
+    var glassWidgetMenuTarget by remember { mutableStateOf<WidgetEntity?>(null) }
+
+    androidx.activity.compose.BackHandler(enabled = expandedDockPanel != null) {
+        expandedDockPanel = null
+    }
+
+    LaunchedEffect(settings.onlineCategoryLookupEnabled, state.allApps.size) {
+        if (settings.onlineCategoryLookupEnabled && state.allApps.isNotEmpty()) {
+            state.allApps.take(15).forEach { app ->
+                OnlineCategoryLookup.lookupCategory(app.packageName, enabled = true)
+            }
+        }
+    }
 
     fun dispatchGesture(binding: GestureBinding?) {
         val b = binding ?: return
@@ -390,7 +409,14 @@ fun HomeScreen(
                     },
                     onLongPress = {
                         if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        dispatchGesture(gestureMap[GestureType.LONG_PRESS])
+                        val lpAction = gestureMap[GestureType.LONG_PRESS]?.action
+                        if (!isEditMode && settings.materialStyle != SurfaceMaterialStyle.STANDARD &&
+                            (lpAction == null || lpAction == GestureAction.EDIT_MODE)
+                        ) {
+                            showGlassHomeMenu = true
+                        } else {
+                            dispatchGesture(gestureMap[GestureType.LONG_PRESS])
+                        }
                     }
                 )
             }
@@ -403,6 +429,7 @@ fun HomeScreen(
                 settings.swipeDownAction,
                 settings.panelSplitMode,
                 settings.twoFingerSwipeDownPanel,
+                settings.twoFingerPrivateSpaceEnabled,
                 settings.debugGestureToasts
             ) {
                 if (!isEditMode) {
@@ -423,12 +450,18 @@ fun HomeScreen(
                                     twoFingerStartY = event.changes.map { it.position.y }.average().toFloat()
                                 }
                                 val currentAvgY = event.changes.map { it.position.y }.average().toFloat()
-                                if (!triggered && settings.twoFingerSwipeDownPanel && (currentAvgY - twoFingerStartY) > minSwipeDownPx) {
+                                if (!triggered && (settings.twoFingerPrivateSpaceEnabled || settings.twoFingerSwipeDownPanel) &&
+                                    (currentAvgY - twoFingerStartY) > minSwipeDownPx
+                                ) {
                                     triggered = true
                                     event.changes.forEach { it.consume() }
                                     if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showDebugToast("Gesture consumed")
-                                    openLaunchControlPanel(splitLeft = downX < size.width / 2f)
+                                    if (settings.twoFingerPrivateSpaceEnabled) {
+                                        PrivateSpaceHelper.openPrivateSpace(context)
+                                    } else {
+                                        openLaunchControlPanel(splitLeft = downX < size.width / 2f)
+                                    }
                                 } else if (triggered) {
                                     event.changes.forEach { it.consume() }
                                 }
@@ -459,9 +492,7 @@ fun HomeScreen(
                                         }
                                         SwipeDownAction.CONTROL_PANEL -> {
                                             val swipeDownBinding = gestureMap[GestureType.SWIPE_DOWN]
-                                            if (swipeDownBinding?.action == GestureAction.NOTHING) {
-                                                Unit
-                                            } else {
+                                            if (swipeDownBinding?.action != GestureAction.NOTHING) {
                                                 showDebugToast("Gesture consumed")
                                                 openLaunchControlPanel(splitLeft = downX < size.width / 2f)
                                             }
@@ -729,12 +760,15 @@ fun HomeScreen(
             }
 
             // Swipeable home pages with 120Hz draw-phase transitions (offset read inside graphicsLayer)
-            HorizontalPager(
-                state = pagerState,
-                beyondViewportPageCount = 1,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+            ) {
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxSize()
             ) { page ->
                 val pageItems = remember(homeItems, page) {
                     homeItems.filter { !it.isDock && it.page == page }
@@ -796,6 +830,13 @@ fun HomeScreen(
                         },
                         onToggleSelectWidget = { id ->
                             selectedWidgetIds = if (id in selectedWidgetIds) selectedWidgetIds - id else selectedWidgetIds + id
+                        },
+                        onLongPressWidget = { w ->
+                            if (settings.materialStyle != SurfaceMaterialStyle.STANDARD) {
+                                glassWidgetMenuTarget = w
+                            } else {
+                                actions.onEditWidget(w.id)
+                            }
                         }
                     )
 
@@ -883,6 +924,18 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
+            }
+                // Collapse expanded dock panel only when tapping outside (over the pager area)
+                if (expandedDockPanel != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null
+                            ) { expandedDockPanel = null }
+                    )
                 }
             }
 
@@ -1005,25 +1058,45 @@ fun HomeScreen(
                 }
             }
 
-            // 4-circle Dock with NO dock background
-            val dockItemsMemo = remember(homeItems) { homeItems.filter { it.isDock } }
-            HomeDock(
-                settings = settings,
-                dockItems = dockItemsMemo,
-                appsByKey = appsByKey,
-                notificationCounts = notificationCounts,
-                iconOverrides = iconOverrides,
-                isMoving = movingItem != null || state.drawerDragApp != null,
-                extras = state.extras,
-                onLaunchApp = onLaunchApp,
-                onOpenAppMenu = onOpenAppMenu,
-                onTriggerIconGesture = actions.onTriggerIconGesture,
-                onDropDockSlot = { slot ->
-                    val ext = state.drawerDragApp
-                    if (ext != null) actions.onDropExternalAppAt(ext, 0, 0, slot, true, slot)
-                    else onDropMovingAt(0, 0, slot, true, slot)
-                }
-            )
+            // 4-circle Dock (optionally hidden on chosen pages + Advanced Dock modes/panels)
+            val dockHiddenPages = remember(settings.dockHiddenPagesCsv) {
+                settings.dockHiddenPagesCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
+            }
+            val showDockHere = pagerState.currentPage !in dockHiddenPages
+            LaunchedEffect(showDockHere) {
+                if (!showDockHere) expandedDockPanel = null
+            }
+            if (showDockHere) {
+                AdvancedDockExtras(
+                    settings = settings,
+                    weather = state.weather,
+                    batteryInfo = state.batteryInfo,
+                    media = state.media,
+                    isInteracting = pagerState.isScrollInProgress,
+                    onOpenSearch = onSwipeUp,
+                    onRefreshWeather = actions.onRefreshWeather,
+                    expandedPanel = expandedDockPanel,
+                    onSelectPanel = { expandedDockPanel = it }
+                )
+                val dockItemsMemo = remember(homeItems) { homeItems.filter { it.isDock } }
+                HomeDock(
+                    settings = settings,
+                    dockItems = dockItemsMemo,
+                    appsByKey = appsByKey,
+                    notificationCounts = notificationCounts,
+                    iconOverrides = iconOverrides,
+                    isMoving = movingItem != null || state.drawerDragApp != null,
+                    extras = state.extras,
+                    onLaunchApp = onLaunchApp,
+                    onOpenAppMenu = onOpenAppMenu,
+                    onTriggerIconGesture = actions.onTriggerIconGesture,
+                    onDropDockSlot = { slot ->
+                        val ext = state.drawerDragApp
+                        if (ext != null) actions.onDropExternalAppAt(ext, 0, 0, slot, true, slot)
+                        else onDropMovingAt(0, 0, slot, true, slot)
+                    }
+                )
+            }
 
             // Below dock: frosted pill search bar (magnifier left, "Search" centered in Geist)
             if (settings.showHomeSearchPill && !isEditMode) {
@@ -1203,6 +1276,39 @@ fun HomeScreen(
                     .testTag("top_edge_control_panel_strip")
             )
         }
+
+        if (showGlassHomeMenu && settings.materialStyle != SurfaceMaterialStyle.STANDARD) {
+            GlassMenuDialog(
+                title = "Home",
+                subtitle = settings.materialStyle.label,
+                items = listOf(
+                    GlassMenuItem(Icons.Outlined.Widgets, "Widgets") { onOpenOverlay(ActiveOverlay.WIDGET_PICKER) },
+                    GlassMenuItem(Icons.Outlined.Wallpaper, "Wallpaper") { onOpenOverlay(ActiveOverlay.WALLPAPER) },
+                    GlassMenuItem(Icons.Outlined.Edit, "Edit home") { onEnterEditMode() },
+                    GlassMenuItem(Icons.Outlined.GridView, "Page overview") { actions.onOpenPageOverview() },
+                    GlassMenuItem(Icons.Outlined.Settings, "Settings") { onOpenOverlay(ActiveOverlay.SETTINGS) },
+                    GlassMenuItem(Icons.Outlined.Info, "Privacy") { onOpenOverlay(ActiveOverlay.PRIVACY) }
+                ),
+                onDismiss = { showGlassHomeMenu = false }
+            )
+        }
+
+        val gwTarget = glassWidgetMenuTarget
+        if (gwTarget != null && settings.materialStyle != SurfaceMaterialStyle.STANDARD) {
+            val wTitle = gwTarget.builtInType?.let {
+                runCatching { com.example.data.BuiltInWidgetType.valueOf(it).label }.getOrNull()
+            } ?: "Widget"
+            GlassMenuDialog(
+                title = wTitle,
+                subtitle = "${gwTarget.colSpan}×${gwTarget.rowSpan} widget",
+                items = listOf(
+                    GlassMenuItem(Icons.Outlined.Tune, "Customize") { actions.onEditWidget(gwTarget.id) },
+                    GlassMenuItem(Icons.Outlined.Add, "Duplicate") { actions.onDuplicateWidget(gwTarget) },
+                    GlassMenuItem(Icons.Outlined.DeleteOutline, "Remove", destructive = true) { actions.onRemoveWidget(gwTarget) }
+                ),
+                onDismiss = { glassWidgetMenuTarget = null }
+            )
+        }
     }
 }
 
@@ -1217,7 +1323,8 @@ private fun HomePageGrid(
     selectedItemIds: Set<Long>,
     selectedWidgetIds: Set<Long>,
     onToggleSelectItem: (Long) -> Unit,
-    onToggleSelectWidget: (Long) -> Unit
+    onToggleSelectWidget: (Long) -> Unit,
+    onLongPressWidget: (WidgetEntity) -> Unit = { actions.onEditWidget(it.id) }
 ) {
     val settings = state.settings
     val widgetConfigs = state.widgetConfigs
@@ -1304,7 +1411,7 @@ private fun HomePageGrid(
                     callbacks = WidgetCallbacks(
                         onLongPressEdit = {
                             if (batchSelectMode) onToggleSelectWidget(widget.id)
-                            else onEditWidget(widget.id)
+                            else onLongPressWidget(widget)
                         },
                         onResize = { dc, dr -> onResizeWidget(widget, dc, dr) },
                         onDuplicate = { actions.onDuplicateWidget(widget) },
@@ -1376,7 +1483,7 @@ private fun HomePageGrid(
                                 callbacks = WidgetCallbacks(
                                     onLongPressEdit = {
                                         if (batchSelectMode) onToggleSelectWidget(widget.id)
-                                        else onEditWidget(widget.id)
+                                        else onLongPressWidget(widget)
                                     },
                                     onResize = { dc, dr -> onResizeWidget(widget, dc, dr) },
                                     onDuplicate = { actions.onDuplicateWidget(widget) },
@@ -1938,7 +2045,7 @@ private fun HomeDock(
                             else if (app != null) onLaunchApp(app)
                         },
                         onLongClick = {
-                            if (app != null && item != null) {
+                            if (app != null) {
                                 if (settings.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onOpenAppMenu(app, item)
                             }
@@ -2288,12 +2395,17 @@ fun AppContextMenuDialog(
     val runtimeMeta = remember(app.packageName) { AppMetaHelper.readMeta(context, app.packageName) }
 
     BasicAlertDialog(onDismissRequest = onDismiss) {
-        FlatCard(
-            cornerRadius = 28.dp,
-            backgroundColor = palette.card,
-            borderColor = palette.outline,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        val useGlass = palette.materialStyle != SurfaceMaterialStyle.STANDARD
+        val menuMod = if (useGlass) {
+            Modifier.fillMaxWidth().styledSurface(cornerRadiusDp = 28)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(palette.card)
+                .border(1.dp, palette.outline, RoundedCornerShape(28.dp))
+        }
+        Box(modifier = menuMod) {
             Column(modifier = Modifier.padding(18.dp).verticalScroll(rememberScrollState())) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

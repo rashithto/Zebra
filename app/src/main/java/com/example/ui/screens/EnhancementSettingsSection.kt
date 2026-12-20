@@ -89,10 +89,12 @@ fun EnhancementSettingsSection(
     onExportBackupJson: () -> String,
     onShareText: (String, String) -> Unit,
     onOpenPageOverview: () -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    onOpenPrivacy: () -> Unit = {}
 ) {
     val palette = LaunchTokens.palette
     val context = LocalContext.current
+    var showA11yDisclosure by remember { mutableStateOf(false) }
 
     var pinDraft by remember { mutableStateOf("") }
     var presetName by remember { mutableStateOf("") }
@@ -186,6 +188,171 @@ fun EnhancementSettingsSection(
                 )
             }
         }
+    }
+
+    SectionHeader("LOOK & SURFACE STYLE")
+    FlatCard(cornerRadius = 26.dp, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("SURFACE STYLE", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                com.example.data.SurfaceMaterialStyle.entries.forEach { st ->
+                    MonoPillChip(
+                        label = st.label,
+                        selected = settings.materialStyle == st,
+                        useAccent = true,
+                        onClick = { onUpdateSettings { it.copy(materialStyle = st) } },
+                        modifier = Modifier.testTag("surface_style_${st.name.lowercase()}")
+                    )
+                }
+            }
+            Text(
+                "Standard keeps the current look. Blur uses RenderEffect on Android 12+ and Liquid Glass adds a subtle AGSL refraction edge on Android 13+, falling back smoothly while scrolling or on low battery.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.muted
+            )
+
+            Text("GLOW", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                com.example.data.GlowMode.entries.forEach { gm ->
+                    MonoPillChip(
+                        label = gm.label,
+                        selected = settings.glowMode == gm,
+                        useAccent = true,
+                        onClick = { onUpdateSettings { it.copy(glowMode = gm) } }
+                    )
+                }
+            }
+            if (settings.glowMode != com.example.data.GlowMode.OFF) {
+                val glowSwatches = listOf(0xFF4FC3F7L, 0xFFFFB74DL, 0xFF81C784L, 0xFFCE93D8L, 0xFFFF8A65L, 0xFFE53935L)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    glowSwatches.forEach { hex ->
+                        val active = settings.glowColorHex == hex
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { onUpdateSettings { it.copy(glowColorHex = hex) } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (active) 30.dp else 24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text("CORNER SHAPE", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                com.example.data.CornerShapeMode.entries.forEach { cs ->
+                    MonoPillChip(
+                        label = cs.label,
+                        selected = settings.cornerShapeMode == cs,
+                        useAccent = true,
+                        onClick = { onUpdateSettings { it.copy(cornerShapeMode = cs) } }
+                    )
+                }
+            }
+
+            Text("DOCK MODE", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                com.example.data.DockMode.entries.forEach { dm ->
+                    MonoPillChip(
+                        label = dm.label,
+                        selected = settings.dockMode == dm,
+                        useAccent = true,
+                        onClick = { onUpdateSettings { it.copy(dockMode = dm) } }
+                    )
+                }
+            }
+
+            Text("HIDE DOCK ON PAGES", style = MaterialTheme.typography.labelMedium, color = palette.muted)
+            val hiddenSet = settings.dockHiddenPagesCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                (0 until settings.pageCount.coerceAtLeast(1)).forEach { pageIdx ->
+                    val isHidden = pageIdx in hiddenSet
+                    MonoPillChip(
+                        label = "Page ${pageIdx + 1}",
+                        selected = isHidden,
+                        useAccent = isHidden,
+                        onClick = {
+                            val next = if (isHidden) hiddenSet - pageIdx else hiddenSet + pageIdx
+                            onUpdateSettings { it.copy(dockHiddenPagesCsv = next.sorted().joinToString(",")) }
+                        }
+                    )
+                }
+            }
+
+            SettingSwitchRow(
+                "Drawer auto-keyboard & Enter launch",
+                "Focus search on open and press Enter to launch the first match",
+                settings.drawerAutoKeyboard
+            ) { v -> onUpdateSettings { it.copy(drawerAutoKeyboard = v) } }
+
+            SettingSwitchRow(
+                "Folders in app drawer",
+                "Show your home folders as quick chips at the top of the drawer",
+                settings.drawerFoldersEnabled
+            ) { v -> onUpdateSettings { it.copy(drawerFoldersEnabled = v) } }
+
+            SettingSwitchRow(
+                "Two-finger swipe for Private Space",
+                "Swipe down with two fingers on Home to open Private Space (Android 15+)",
+                settings.twoFingerPrivateSpaceEnabled
+            ) { v -> onUpdateSettings { it.copy(twoFingerPrivateSpaceEnabled = v) } }
+
+            SettingSwitchRow(
+                "Online category lookup",
+                "Optional Play Store metadata lookup to refine drawer categories",
+                settings.onlineCategoryLookupEnabled
+            ) { v -> onUpdateSettings { it.copy(onlineCategoryLookupEnabled = v) } }
+
+            SettingSwitchRow(
+                "Online album artwork",
+                "Optional lookup for higher-res music widget artwork when missing",
+                settings.onlineAlbumArtEnabled
+            ) { v -> onUpdateSettings { it.copy(onlineAlbumArtEnabled = v) } }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MonoPillChip(
+                    label = "Privacy page",
+                    selected = false,
+                    onClick = onOpenPrivacy,
+                    modifier = Modifier.testTag("open_privacy_page_button")
+                )
+                MonoPillChip(
+                    label = "Accessibility info",
+                    selected = false,
+                    onClick = { showA11yDisclosure = true },
+                    modifier = Modifier.testTag("open_a11y_disclosure_button")
+                )
+            }
+        }
+    }
+
+    if (showA11yDisclosure) {
+        AccessibilityExplanationDialog(
+            onProceed = {
+                showA11yDisclosure = false
+                PermissionHelper.openPermissionSettings(context, PermissionKind.ACCESSIBILITY)
+            },
+            onCancel = { showA11yDisclosure = false }
+        )
     }
 
     SectionHeader("HOME EXTRAS & WIDGETS")

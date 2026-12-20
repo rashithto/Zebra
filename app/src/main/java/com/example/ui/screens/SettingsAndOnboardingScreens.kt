@@ -131,6 +131,7 @@ fun SettingsScreen(
     var selfCheckReport by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var lastCrash by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
     var copiedCrash by remember { mutableStateOf(false) }
+    var showA11yExplanation by remember { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -614,12 +615,21 @@ fun SettingsScreen(
                                 selected = directToggleAccess == DirectToggleAccessStatus.READY,
                                 useAccent = directToggleAccess == DirectToggleAccessStatus.READY,
                                 onClick = {
-                                    AccessibilityToggleController.openAccessibilitySettings(context)
-                                    directToggleStatus = AccessibilityToggleController.getAccessStatus(context).label
+                                    showA11yExplanation = true
                                 },
                                 modifier = Modifier.weight(1f).testTag("direct_toggle_accessibility_button")
                             )
                         }
+                    }
+                    if (showA11yExplanation) {
+                        AccessibilityExplanationDialog(
+                            onProceed = {
+                                showA11yExplanation = false
+                                AccessibilityToggleController.openAccessibilitySettings(context)
+                                directToggleStatus = AccessibilityToggleController.getAccessStatus(context).label
+                            },
+                            onCancel = { showA11yExplanation = false }
+                        )
                     }
                     Text("TILE CORNER ROUNDNESS · ${settings.panelTileCornerDp}dp", style = MaterialTheme.typography.labelMedium, color = palette.muted)
                     Slider(
@@ -1005,7 +1015,8 @@ fun SettingsScreen(
                     }
                 },
                 onOpenPageOverview = onOpenPageOverview,
-                onShowMessage = onShowMessage
+                onShowMessage = onShowMessage,
+                onOpenPrivacy = { onOpenOverlay(ActiveOverlay.PRIVACY) }
             )
 
             // Version footer (tap 7x to unlock hidden Developer section)

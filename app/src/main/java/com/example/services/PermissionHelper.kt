@@ -124,7 +124,8 @@ object PermissionHelper {
         PermissionStatus(PermissionKind.CONTACTS, hasContacts(context)),
         PermissionStatus(PermissionKind.LOCATION, hasLocation(context)),
         PermissionStatus(PermissionKind.ACCESSIBILITY, hasAccessibility(context)),
-        PermissionStatus(PermissionKind.OVERLAY, hasOverlayPermission(context))
+        PermissionStatus(PermissionKind.OVERLAY, hasOverlayPermission(context)),
+        PermissionStatus(PermissionKind.CALENDAR, CalendarHelper.hasReadCalendar(context))
     )
 
     fun openPermissionSettings(context: Context, kind: PermissionKind) {
@@ -140,7 +141,7 @@ object PermissionHelper {
             PermissionKind.OVERLAY -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
                 data = Uri.parse("package:${context.packageName}")
             }
-            PermissionKind.CONTACTS, PermissionKind.LOCATION, PermissionKind.MICROPHONE, PermissionKind.BLUETOOTH ->
+            PermissionKind.CONTACTS, PermissionKind.LOCATION, PermissionKind.MICROPHONE, PermissionKind.BLUETOOTH, PermissionKind.CALENDAR ->
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                     data = Uri.fromParts("package", context.packageName, null)
                 }

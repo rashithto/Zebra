@@ -756,6 +756,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         out.add("SEARCH / GESTURES" to "VOICE=${s.voiceSearchEnabled} CLIP=${s.clipboardSuggestionsEnabled} RECS=${s.recentSearchesEnabled} SHORTCUTS=${s.searchShortcutsEnabled} VOL=${s.volumeKeyShortcutsEnabled} SHAKE=${s.shakeShortcutEnabled} DOCK2X=${s.dockDoubleTapAction.name}")
         out.add("FEED & SMART" to "FEED=${s.feedPageEnabled} FEED_CAL=${s.feedCalendarEnabled} (READ_CAL=${if (calPerm) "GRANTED" else "MISSING"}) (${ex.feedTasks.size} tasks, ${ex.rssFeedUrls.size} rss) WB=${s.wellbeingSummaryEnabled} TIMERS=${s.appTimersEnabled} (count=$activeTimersCount, USAGE=${if (usagePerm) "GRANTED" else "MISSING"}) FOCUS=${s.focusModeEnabled} THEME=${s.autoThemeSchedule.name} BATT_AWARE=${s.batteryAwareModeEnabled}@${s.batteryAwareThresholdPct}%")
         out.add("CUSTOM & BACKUP" to "MAT_YOU=${s.materialYouEnabled} FONT=${if (s.customFontPath != null) "CUSTOM" else "DEFAULT"} SCALE=${"%.2f".format(s.globalFontScaleMultiplier)}x TRANS=${s.appTransitionStyle.name} LAND=${s.landscapeSeparateGridEnabled} PRESETS=${ex.layoutPresets.size} LOCAL_BK=${if (s.localBackupTreeUri != null) "SET" else "OFF"} AUTO_H=${s.autoBackupIntervalHours} LAST_BK=${s.lastAutoBackupStatus} REVOKED=${s.autoBackupPermissionRevoked}")
+        val recentCount = s.recentWidgetsCsv.split(",").count { it.isNotBlank() }
+        val dockHidden = s.dockHiddenPagesCsv.ifBlank { "NONE" }
+        out.add("SURFACE STYLE" to "STYLE=${s.materialStyle.name} GLOW=${s.glowMode.name}(#${s.glowColorHex.toString(16).uppercase()}) CORNER=${s.cornerShapeMode.name}")
+        out.add("ADVANCED DOCK" to "MODE=${s.dockMode.name} HIDDEN_PAGES=$dockHidden")
+        out.add("DRAWER & PRIVACY" to "AUTO_KB=${s.drawerAutoKeyboard} FOLDERS=${s.drawerFoldersEnabled} PRIV_SPACE=${s.twoFingerPrivateSpaceEnabled}")
+        out.add("ONLINE & RECENTS" to "CAT_LOOKUP=${s.onlineCategoryLookupEnabled} ALBUM_ART=${s.onlineAlbumArtEnabled} RECENT_WIDGETS=$recentCount")
         perms.forEach { p ->
             out.add("PERM: ${p.kind.title.uppercase()}" to if (p.granted) "GRANTED" else "MISSING")
         }

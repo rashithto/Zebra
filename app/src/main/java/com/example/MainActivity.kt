@@ -76,6 +76,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.HomeScreenActions
 import com.example.ui.screens.HomeScreenState
 import com.example.ui.screens.PermissionsOnboardingScreen
+import com.example.ui.screens.PrivacyPageScreen
 import com.example.ui.screens.SafeModeScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WallpaperStudioScreen
@@ -231,6 +232,7 @@ class MainActivity : FragmentActivity() {
                 handleLaunchIntent(intent)
                 CrashLogger.markStartupSucceeded(this@MainActivity)
             }
+            val liveState by viewModel.liveSystemState.collectAsStateWithLifecycle()
             LaunchTheme(
                 themeMode = effectiveThemeMode,
                 surfaceStyle = settings.surfaceStyle,
@@ -253,7 +255,13 @@ class MainActivity : FragmentActivity() {
                 customTextHex = settings.customTextHex,
                 materialYouEnabled = settings.materialYouEnabled,
                 customFontFamily = customFontFamily,
-                customFontWeight = settings.customFontWeight
+                customFontWeight = settings.customFontWeight,
+                materialStyle = settings.materialStyle,
+                glowMode = settings.glowMode,
+                glowColorHex = settings.glowColorHex,
+                cornerShapeMode = settings.cornerShapeMode,
+                performanceReduced = settings.performanceMode ||
+                    (settings.batteryAwareModeEnabled && (liveState.batteryPct ?: 100) <= settings.batteryAwareThresholdPct)
             ) {
                 LaunchRoot(
                     activity = this,
@@ -761,6 +769,11 @@ private fun LaunchRoot(
                     viewModel.updateSearchQuery("")
                     viewModel.updateExtras { it.copy(recentSearches = emptyList()) }
                     viewModel.showMessage("Cleared search history")
+                },
+                folders = folders,
+                onOpenFolder = { fid ->
+                    viewModel.setOverlay(ActiveOverlay.NONE)
+                    viewModel.openFolder(fid)
                 }
             )
         }
@@ -876,7 +889,23 @@ private fun LaunchRoot(
                     runCatching { widgetPickLauncher.launch(onAllocateAndPickWidget()) }
                         .onFailure { viewModel.showMessage("Widget picker unavailable") }
                 },
-                onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                onClose = { viewModel.setOverlay(ActiveOverlay.NONE) },
+                settings = settings,
+                onAddBuiltInSized = { type, cols, rows -> viewModel.addBuiltInWidget(type, cols, rows, closeSheet = true) },
+                onRecordRecentWidget = { type ->
+                    viewModel.updateSettings { s ->
+                        val prev = s.recentWidgetsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() && it != type.name }
+                        val next = (listOf(type.name) + prev).take(5).joinToString(",")
+                        s.copy(recentWidgetsCsv = next)
+                    }
+                }
+            )
+        }
+
+        AnimatedVisibility(visible = activeOverlay == ActiveOverlay.PRIVACY, enter = fadeIn(), exit = fadeOut()) {
+            PrivacyPageScreen(
+                settings = settings,
+                onClose = { viewModel.setOverlay(ActiveOverlay.SETTINGS) }
             )
         }
 

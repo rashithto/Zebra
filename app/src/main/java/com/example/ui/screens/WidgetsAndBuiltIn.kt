@@ -129,7 +129,9 @@ import com.example.ui.components.DotMatrixText
 import com.example.ui.components.DotMatrixWeatherIcon
 import com.example.ui.components.FlatCard
 import com.example.ui.components.FrostedCard
+import com.example.ui.components.MonoPillChip
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.styledSurface
 import com.example.ui.theme.DotoFontFamily
 import com.example.ui.theme.GeistFontFamily
 import com.example.ui.theme.GeistMonoFontFamily
@@ -263,14 +265,20 @@ fun WidgetContainerCard(
     }
 
     Box(modifier = modifier) {
-        FrostedCard(
-            cornerRadius = cornerRadius,
-            backgroundColor = if (isRoundButton) Color.Transparent else bgColor,
-            borderColor = borderColor,
-            outlineWidth = borderWidth,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(minHeight)
+                .then(
+                    if (isRoundButton) Modifier.clip(CircleShape)
+                    else Modifier.styledSurface(
+                        cornerRadiusDp = cornerRadius.value.toInt(),
+                        baseBackground = if (isTextStatus) Color.Transparent else bgColor,
+                        outlineColor = borderColor,
+                        outlineWidth = borderWidth,
+                        isInteracting = false
+                    )
+                )
                 .combinedClickable(
                     onClick = {},
                     onLongClick = {
@@ -284,7 +292,11 @@ fun WidgetContainerCard(
                 fun renderBuiltInType(typeName: String?) {
                     val scrollable = settings.scrollableWidgetsEnabled &&
                         typeName != BuiltInWidgetType.TODO.name &&
-                        typeName != BuiltInWidgetType.CAPTURE.name
+                        typeName != BuiltInWidgetType.CAPTURE.name &&
+                        typeName != BuiltInWidgetType.GAME_2048.name &&
+                        typeName != BuiltInWidgetType.GAME_TICTACTOE.name &&
+                        typeName != BuiltInWidgetType.GAME_REACTION.name &&
+                        typeName != BuiltInWidgetType.PHOTOS.name
                     val bodyMod = if (scrollable) {
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                     } else {
@@ -300,7 +312,13 @@ fun WidgetContainerCard(
                             BuiltInWidgetType.DATE.name -> DateWidget(style, fg, accent)
                             BuiltInWidgetType.WEATHER.name -> WeatherWidget(weather, style, fg, accent, onRefreshWeather)
                             BuiltInWidgetType.BATTERY.name -> BatteryWidget(batteryInfo, style, fg, accent)
-                            BuiltInWidgetType.CALENDAR.name -> CalendarWidget(style, fg, accent)
+                            BuiltInWidgetType.CALENDAR.name -> {
+                                if (style.calendarStyle == com.example.data.CalendarVisualStyle.UPCOMING) {
+                                    EnhancedCalendarWidget(fg = fg, accent = accent)
+                                } else {
+                                    CalendarWidget(style, fg, accent)
+                                }
+                            }
                             BuiltInWidgetType.TODO.name -> TodoWidget(todos, style, fg, accent, onAddTodo, onToggleTodo, onDeleteTodo, onMoveTodo)
                             BuiltInWidgetType.NOTES.name -> {
                                 val slot = style.noteIndex.coerceIn(0, 3)
@@ -327,16 +345,21 @@ fun WidgetContainerCard(
                                 onReset = onResetStopwatch,
                                 onLap = onLapStopwatch
                             )
-                            BuiltInWidgetType.RECORD_PILL.name -> RecordPillWidget(accent = accent, fg = fg, onOpenCapture = onOpenCapture)
+                            BuiltInWidgetType.RECORD_PILL.name -> VoiceNotesWidget(fg = fg, accent = accent)
                             BuiltInWidgetType.TORCH_BUTTON.name -> TorchCircleWidget(fg = fg, accent = accent)
-                            BuiltInWidgetType.MUSIC.name -> MusicWidget(media, style, fg, accent)
+                            BuiltInWidgetType.MUSIC.name -> EnhancedMusicWidget(media, fg, accent, settings.onlineAlbumArtEnabled)
                             BuiltInWidgetType.COUNTDOWN.name -> CountdownWidget(style, fg, accent)
                             BuiltInWidgetType.AWAY_TIME.name -> AwayTimeWidget(awayState, style, fg, accent, onOpenAwayTime)
                             BuiltInWidgetType.CAPTURE.name -> CaptureWidget(captures, style, fg, accent, onOpenCapture)
                             BuiltInWidgetType.QUOTE.name -> QuoteWidget(style, fg, accent)
                             BuiltInWidgetType.STEPS.name -> StepsWidget(stepsCount, style, fg, accent)
-                            BuiltInWidgetType.SYSTEM.name -> SystemUsageWidget(style, fg, accent)
+                            BuiltInWidgetType.SYSTEM.name -> EnhancedSystemWidget(batteryInfo, fg, accent)
                             BuiltInWidgetType.CONTACTS.name -> QuickContactsWidget(style, fg, accent)
+                            BuiltInWidgetType.TYPOGRAPHIC_CLOCK.name -> TypographicClockWidget(fg = fg, accent = accent)
+                            BuiltInWidgetType.PHOTOS.name -> PhotosWidget(fg = fg, accent = accent, widgetId = widget.id)
+                            BuiltInWidgetType.GAME_2048.name -> Game2048Widget(fg = fg, accent = accent)
+                            BuiltInWidgetType.GAME_REACTION.name -> ReactionTesterWidget(fg = fg, accent = accent)
+                            BuiltInWidgetType.GAME_TICTACTOE.name -> TicTacToeWidget(fg = fg, accent = accent)
                             else -> DotClockWidget(style, fg, accent, weather = weather, batteryInfo = batteryInfo)
                         }
                     }
@@ -1907,13 +1930,54 @@ private fun QuickContactsWidget(style: WidgetStyleConfig, fg: Color, accent: Col
     }
 }
 
+private fun widgetPickerCategory(type: BuiltInWidgetType): String = when (type) {
+    BuiltInWidgetType.CLOCK, BuiltInWidgetType.ANALOG_CLOCK, BuiltInWidgetType.CALM_CLOCK,
+    BuiltInWidgetType.OUTLINE_CLOCK, BuiltInWidgetType.TYPOGRAPHIC_CLOCK, BuiltInWidgetType.DATE,
+    BuiltInWidgetType.TEXT_STATUS -> "Clocks"
+    BuiltInWidgetType.WEATHER, BuiltInWidgetType.CALENDAR -> "Weather & Cal"
+    BuiltInWidgetType.MUSIC, BuiltInWidgetType.PHOTOS -> "Music & Photos"
+    BuiltInWidgetType.TODO, BuiltInWidgetType.NOTES, BuiltInWidgetType.RECORD_PILL,
+    BuiltInWidgetType.CAPTURE, BuiltInWidgetType.QUOTE, BuiltInWidgetType.CONTACTS -> "Notes & Voice"
+    BuiltInWidgetType.BATTERY, BuiltInWidgetType.SYSTEM, BuiltInWidgetType.STEPS,
+    BuiltInWidgetType.AWAY_TIME, BuiltInWidgetType.TORCH_BUTTON -> "System"
+    BuiltInWidgetType.STOPWATCH, BuiltInWidgetType.COUNTDOWN -> "Timers"
+    BuiltInWidgetType.GAME_2048, BuiltInWidgetType.GAME_REACTION, BuiltInWidgetType.GAME_TICTACTOE -> "Games"
+}
+
 @Composable
 fun WidgetPickerScreen(
     onAddBuiltIn: (BuiltInWidgetType) -> Unit,
     onPickSystemWidget: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    settings: LauncherSettings = LauncherSettings(),
+    onAddBuiltInSized: ((BuiltInWidgetType, Int, Int) -> Unit)? = null,
+    onRecordRecentWidget: (BuiltInWidgetType) -> Unit = {}
 ) {
     val palette = LaunchTokens.palette
+    val categories = listOf("All", "Clocks", "Weather & Cal", "Music & Photos", "Notes & Voice", "System", "Timers", "Games")
+    val sizeFilters = listOf("All", "2×1", "2×2", "4×1", "4×2", "4×3")
+    var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var selectedSize by remember { mutableStateOf("All") }
+
+    val recentWidgets = remember(settings.recentWidgetsCsv) {
+        settings.recentWidgetsCsv.split(",")
+            .mapNotNull { runCatching { BuiltInWidgetType.valueOf(it.trim()) }.getOrNull() }
+            .distinct()
+            .take(5)
+    }
+
+    val filtered = remember(query, selectedCategory, selectedSize) {
+        BuiltInWidgetType.entries.filter { type ->
+            val catOk = selectedCategory == "All" || widgetPickerCategory(type) == selectedCategory
+            val sizeLabel = "${type.defaultColSpan}×${type.defaultRowSpan}"
+            val sizeOk = selectedSize == "All" || sizeLabel == selectedSize
+            val qOk = query.isBlank() || type.label.contains(query, ignoreCase = true) ||
+                widgetPickerCategory(type).contains(query, ignoreCase = true)
+            catOk && sizeOk && qOk
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1922,7 +1986,7 @@ fun WidgetPickerScreen(
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         DotGridBackground(modifier = Modifier.fillMaxSize())
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1933,95 +1997,191 @@ fun WidgetPickerScreen(
                     Icon(Icons.Outlined.Close, contentDescription = "Close", tint = palette.onSurface)
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(8.dp))
 
-            FlatCard(
-                cornerRadius = 24.dp,
-                backgroundColor = palette.inverseSurface,
-                borderColor = palette.inverseSurface,
-                onClick = onPickSystemWidget,
-                modifier = Modifier.fillMaxWidth()
+            // Search bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .styledSurface(cornerRadiusDp = 50, baseBackground = palette.elevated, outlineColor = palette.outline, outlineWidth = 1.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(18.dp).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("ANDROID WIDGETS", style = MaterialTheme.typography.labelLarge, color = palette.onInverseSurface)
-                        Text("Add any installed app widget with resize handles", style = MaterialTheme.typography.bodyMedium, color = palette.onInverseSurface.copy(alpha = 0.7f))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text("Search widgets (clock, 2048, photos…)", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = palette.onSurface, fontSize = 14.sp),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Outlined.Close, "Clear search", tint = palette.muted, modifier = Modifier.size(16.dp))
                     }
-                    Icon(Icons.Outlined.Add, contentDescription = "Add system widget", tint = palette.onInverseSurface)
                 }
             }
+            Spacer(Modifier.height(8.dp))
 
-            Spacer(Modifier.height(18.dp))
-            SectionHeader("BUILT-IN DOT-MATRIX WIDGETS (${BuiltInWidgetType.entries.size})", accentDot = true)
+            // Category chips
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                categories.forEach { cat ->
+                    MonoPillChip(
+                        label = cat,
+                        selected = selectedCategory == cat,
+                        useAccent = selectedCategory == cat,
+                        onClick = { selectedCategory = cat }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+
+            // Size chips
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                sizeFilters.forEach { sz ->
+                    MonoPillChip(
+                        label = if (sz == "All") "Any size" else sz,
+                        selected = selectedSize == sz,
+                        onClick = { selectedSize = sz }
+                    )
+                }
+            }
             Spacer(Modifier.height(10.dp))
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(BuiltInWidgetType.entries) { type ->
-                    FlatCard(
-                        cornerRadius = 22.dp,
-                        onClick = { onAddBuiltIn(type) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Live mini preview chip
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 66.dp, height = 44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(palette.elevated)
-                                    .border(1.dp, palette.outline, RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                when (type) {
-                                    BuiltInWidgetType.TEXT_STATUS -> Text("WED 18", fontFamily = GeistMonoFontFamily, fontSize = 9.sp, letterSpacing = 0.6.sp, color = palette.onSurface)
-                                    BuiltInWidgetType.CLOCK -> Text("10:08", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = palette.onSurface)
-                                    BuiltInWidgetType.DATE -> Text("18", fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = SignalRed)
-                                    BuiltInWidgetType.ANALOG_CLOCK -> Box(Modifier.size(26.dp).border(1.5.dp, palette.onSurface, CircleShape), contentAlignment = Alignment.Center) { Box(Modifier.size(4.dp).background(SignalRed, CircleShape)) }
-                                    BuiltInWidgetType.CALM_CLOCK -> Box(Modifier.size(26.dp).background(palette.onSurface.copy(alpha = 0.12f), CircleShape), contentAlignment = Alignment.Center) { Box(Modifier.size(10.dp).background(palette.onSurface, CircleShape)) }
-                                    BuiltInWidgetType.OUTLINE_CLOCK -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = palette.onSurface, modifier = Modifier.size(22.dp))
-                                    BuiltInWidgetType.WEATHER -> DotMatrixWeatherIcon(0, color = palette.onSurface, accentColor = palette.accent, dotSize = 2.2.dp)
-                                    BuiltInWidgetType.BATTERY -> Text("92%", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.onSurface)
-                                    BuiltInWidgetType.RECORD_PILL -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { Icon(Icons.Outlined.FiberManualRecord, null, tint = SignalRed, modifier = Modifier.size(10.dp)); Text("REC", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = palette.onSurface) }
-                                    BuiltInWidgetType.TORCH_BUTTON -> Icon(Icons.Outlined.FlashlightOn, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.COUNTDOWN -> Icon(Icons.Outlined.Timer, null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.AWAY_TIME -> Icon(Icons.Outlined.Bedtime, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.CAPTURE -> Icon(Icons.Outlined.Mic, null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.MUSIC -> Icon(Icons.Outlined.MusicNote, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.CALENDAR -> Icon(Icons.Outlined.CalendarToday, null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
-                                    BuiltInWidgetType.TODO -> Icon(Icons.Outlined.CheckCircle, null, tint = palette.onSurface, modifier = Modifier.size(18.dp))
-                                    BuiltInWidgetType.NOTES -> Icon(Icons.Outlined.EditNote, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.STOPWATCH -> Text("00:42", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = palette.onSurface)
-                                    BuiltInWidgetType.QUOTE -> Icon(Icons.Outlined.FormatQuote, null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.STEPS -> Icon(Icons.Outlined.DirectionsWalk, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.SYSTEM -> Icon(Icons.Outlined.Memory, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
-                                    BuiltInWidgetType.CONTACTS -> Icon(Icons.Outlined.Person, null, tint = palette.onSurface, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(type.label, style = MaterialTheme.typography.titleMedium, fontFamily = GeistFontFamily, color = palette.onSurface)
-                                Text("${type.defaultColSpan}×${type.defaultRowSpan} · FROSTED GLASS", style = MaterialTheme.typography.labelSmall, fontFamily = GeistMonoFontFamily, letterSpacing = 0.7.sp, color = palette.muted)
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = palette.elevated,
-                                border = BorderStroke(1.dp, palette.outline),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Outlined.Add, contentDescription = "Add ${type.label}", tint = palette.onSurface, modifier = Modifier.size(18.dp))
+                if (recentWidgets.isNotEmpty() && query.isBlank()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SectionHeader("RECENT", accentDot = true)
+                            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                recentWidgets.forEach { type ->
+                                    MonoPillChip(
+                                        label = type.label,
+                                        selected = false,
+                                        onClick = {
+                                            onRecordRecentWidget(type)
+                                            onAddBuiltIn(type)
+                                        }
+                                    )
                                 }
                             }
                         }
                     }
                 }
+
+                item {
+                    FlatCard(
+                        cornerRadius = 22.dp,
+                        backgroundColor = palette.inverseSurface,
+                        borderColor = palette.inverseSurface,
+                        onClick = onPickSystemWidget,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("ANDROID WIDGETS", style = MaterialTheme.typography.labelLarge, color = palette.onInverseSurface)
+                                Text("Add any installed app widget", style = MaterialTheme.typography.bodySmall, color = palette.onInverseSurface.copy(alpha = 0.72f))
+                            }
+                            Icon(Icons.Outlined.Add, contentDescription = "Add system widget", tint = palette.onInverseSurface)
+                        }
+                    }
+                }
+
+                item {
+                    SectionHeader("BUILT-IN (${filtered.size}) · ${settings.materialStyle.label.uppercase()}", accentDot = true)
+                }
+
+                items(filtered, key = { it.name }) { type ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .styledSurface(cornerRadiusDp = settings.cornerRadiusDp)
+                            .clickable {
+                                onRecordRecentWidget(type)
+                                onAddBuiltIn(type)
+                            }
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Large live preview banner
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(82.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.elevated.copy(alpha = 0.65f))
+                                .border(1.dp, palette.outline.copy(alpha = 0.5f), RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when (type) {
+                                BuiltInWidgetType.TEXT_STATUS -> Text("SAT 19 · CLEAR 24°", fontFamily = GeistMonoFontFamily, fontSize = 14.sp, letterSpacing = 1.sp, color = palette.onSurface)
+                                BuiltInWidgetType.CLOCK -> Text("10:08", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 36.sp, color = palette.onSurface)
+                                BuiltInWidgetType.TYPOGRAPHIC_CLOCK -> Text("Quarter past five", fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = palette.onSurface)
+                                BuiltInWidgetType.DATE -> Text("19", fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 38.sp, color = SignalRed)
+                                BuiltInWidgetType.ANALOG_CLOCK -> Box(Modifier.size(48.dp).border(2.dp, palette.onSurface, CircleShape), contentAlignment = Alignment.Center) { Box(Modifier.size(6.dp).background(SignalRed, CircleShape)) }
+                                BuiltInWidgetType.CALM_CLOCK -> Box(Modifier.size(48.dp).background(palette.onSurface.copy(alpha = 0.14f), CircleShape), contentAlignment = Alignment.Center) { Box(Modifier.size(18.dp).background(palette.onSurface, CircleShape)) }
+                                BuiltInWidgetType.OUTLINE_CLOCK -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = palette.onSurface, modifier = Modifier.size(40.dp))
+                                BuiltInWidgetType.WEATHER -> DotMatrixWeatherIcon(0, color = palette.onSurface, accentColor = palette.accent, dotSize = 3.2.dp)
+                                BuiltInWidgetType.BATTERY -> Text("92%", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = palette.onSurface)
+                                BuiltInWidgetType.RECORD_PILL -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(Icons.Outlined.FiberManualRecord, null, tint = SignalRed, modifier = Modifier.size(14.dp)); Text("VOICE NOTES", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = palette.onSurface) }
+                                BuiltInWidgetType.TORCH_BUTTON -> Icon(Icons.Outlined.FlashlightOn, null, tint = palette.onSurface, modifier = Modifier.size(30.dp))
+                                BuiltInWidgetType.COUNTDOWN -> Text("14 DAYS", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = palette.accent)
+                                BuiltInWidgetType.AWAY_TIME -> Icon(Icons.Outlined.Bedtime, null, tint = palette.onSurface, modifier = Modifier.size(30.dp))
+                                BuiltInWidgetType.CAPTURE -> Icon(Icons.Outlined.Mic, null, tint = palette.accent, modifier = Modifier.size(30.dp))
+                                BuiltInWidgetType.MUSIC -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Icon(Icons.Outlined.MusicNote, null, tint = palette.accent, modifier = Modifier.size(26.dp)); Text("Now Playing · Prev / Play / Next", fontFamily = GeistMonoFontFamily, fontSize = 11.sp, color = palette.onSurface) }
+                                BuiltInWidgetType.CALENDAR -> Text("Today & Tomorrow Events", fontFamily = GeistMonoFontFamily, fontSize = 12.sp, color = palette.onSurface)
+                                BuiltInWidgetType.TODO -> Icon(Icons.Outlined.CheckCircle, null, tint = palette.onSurface, modifier = Modifier.size(28.dp))
+                                BuiltInWidgetType.NOTES -> Icon(Icons.Outlined.EditNote, null, tint = palette.onSurface, modifier = Modifier.size(30.dp))
+                                BuiltInWidgetType.STOPWATCH -> Text("00:42.8", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 26.sp, color = palette.onSurface)
+                                BuiltInWidgetType.QUOTE -> Text("“Less noise. More signal.”", fontFamily = PlayfairDisplayFontFamily, fontSize = 15.sp, color = palette.onSurface)
+                                BuiltInWidgetType.STEPS -> Icon(Icons.Outlined.DirectionsWalk, null, tint = palette.onSurface, modifier = Modifier.size(30.dp))
+                                BuiltInWidgetType.SYSTEM -> Text("BAT · RAM · STR · SCREEN TIME", fontFamily = GeistMonoFontFamily, fontSize = 11.sp, color = palette.onSurface)
+                                BuiltInWidgetType.CONTACTS -> Icon(Icons.Outlined.Person, null, tint = palette.onSurface, modifier = Modifier.size(30.dp))
+                                BuiltInWidgetType.PHOTOS -> Text("Photo / Slideshow Picker", fontFamily = GeistMonoFontFamily, fontSize = 12.sp, color = palette.onSurface)
+                                BuiltInWidgetType.GAME_2048 -> Text("2  4  8  16", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = palette.accent)
+                                BuiltInWidgetType.GAME_REACTION -> Text("TAP · ms", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = palette.onSurface)
+                                BuiltInWidgetType.GAME_TICTACTOE -> Text("X  O  X", fontFamily = DotoFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = palette.accent)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(type.label, style = MaterialTheme.typography.titleMedium, fontFamily = GeistFontFamily, color = palette.onSurface)
+                                Text("${widgetPickerCategory(type).uppercase()} · ${type.defaultColSpan}×${type.defaultRowSpan}", style = MaterialTheme.typography.labelSmall, fontFamily = GeistMonoFontFamily, color = palette.muted)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (onAddBuiltInSized != null) {
+                                    listOf(2 to 1, 2 to 2, 4 to 2).forEach { (c, r) ->
+                                        MonoPillChip(
+                                            label = "${c}×${r}",
+                                            selected = type.defaultColSpan == c && type.defaultRowSpan == r,
+                                            onClick = {
+                                                onRecordRecentWidget(type)
+                                                onAddBuiltInSized(type, c, r)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    MonoPillChip(label = "Add", selected = true, useAccent = true, onClick = {
+                                        onRecordRecentWidget(type)
+                                        onAddBuiltIn(type)
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(20.dp)) }
             }
         }
     }

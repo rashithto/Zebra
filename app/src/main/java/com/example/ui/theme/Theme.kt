@@ -14,8 +14,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.data.CornerShapeMode
 import com.example.data.FontChoice
+import com.example.data.GlowMode
 import com.example.data.IconStyleMode
+import com.example.data.SurfaceMaterialStyle
 import com.example.data.SurfaceStyle
 import com.example.data.ThemeMode
 
@@ -53,7 +56,12 @@ data class LaunchPalette(
     val iconTintEnabled: Boolean = false,
     val iconTintColor: Color = OffWhiteSurface,
     val iconTintStrength: Float = 0.72f,
-    val iconStyleMode: IconStyleMode = IconStyleMode.TINTED
+    val iconStyleMode: IconStyleMode = IconStyleMode.TINTED,
+    val materialStyle: SurfaceMaterialStyle = SurfaceMaterialStyle.STANDARD,
+    val glowMode: GlowMode = GlowMode.OFF,
+    val glowColorHex: Long = 0xFFD71921,
+    val cornerShapeMode: CornerShapeMode = CornerShapeMode.ROUND,
+    val performanceReduced: Boolean = false
 )
 
 fun FontChoice.toFontFamily(): FontFamily = when (this) {
@@ -147,6 +155,11 @@ fun LaunchTheme(
     materialYouEnabled: Boolean = false,
     customFontFamily: FontFamily? = null,
     customFontWeight: Int = 400,
+    materialStyle: SurfaceMaterialStyle = SurfaceMaterialStyle.STANDARD,
+    glowMode: GlowMode = GlowMode.OFF,
+    glowColorHex: Long = 0xFFD71921,
+    cornerShapeMode: CornerShapeMode = CornerShapeMode.ROUND,
+    performanceReduced: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -195,7 +208,12 @@ fun LaunchTheme(
         iconTintEnabled = iconTintEnabled,
         iconTintColor = Color(iconTintColorHex),
         iconTintStrength = iconTintStrength.coerceIn(0f, 1f),
-        iconStyleMode = iconStyleMode
+        iconStyleMode = iconStyleMode,
+        materialStyle = materialStyle,
+        glowMode = glowMode,
+        glowColorHex = glowColorHex,
+        cornerShapeMode = cornerShapeMode,
+        performanceReduced = performanceReduced
     )
 
     val colorScheme = if (dynScheme != null) {

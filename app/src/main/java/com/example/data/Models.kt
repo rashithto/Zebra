@@ -9,6 +9,10 @@ enum class SwipeDownAction { CONTROL_PANEL, NOTIFICATION_SHADE, NOTHING }
 enum class DrawerLayout { GRID, LIST }
 enum class DrawerSort { NAME, USAGE, INSTALL_DATE }
 enum class EdgeStripWidth(val label: String) { FULL("Full"), LEFT_HALF("Left"), RIGHT_HALF("Right"), CENTER("Center") }
+enum class SurfaceMaterialStyle(val label: String) { STANDARD("Standard"), BLUR("Blur"), LIQUID_GLASS("Liquid Glass") }
+enum class GlowMode(val label: String) { OFF("Off"), SOFT("Soft"), STRONG("Strong") }
+enum class CornerShapeMode(val label: String) { ROUND("Round"), SQUIRCLE("Squircle"), SQUARE("Square") }
+enum class DockMode(val label: String) { APPS_ONLY("Apps"), APPS_SEARCH("Apps+Search"), APPS_MUSIC("Apps+Music") }
 
 enum class BuiltInWidgetType(val label: String, val defaultColSpan: Int, val defaultRowSpan: Int) {
     TEXT_STATUS("Status", 4, 2),
@@ -32,7 +36,12 @@ enum class BuiltInWidgetType(val label: String, val defaultColSpan: Int, val def
     QUOTE("Quote", 4, 1),
     STEPS("Steps", 2, 1),
     SYSTEM("Storage/RAM", 2, 1),
-    CONTACTS("Contacts", 4, 1)
+    CONTACTS("Contacts", 4, 1),
+    TYPOGRAPHIC_CLOCK("Word Clock", 4, 2),
+    PHOTOS("Photos", 4, 2),
+    GAME_2048("2048", 4, 3),
+    GAME_REACTION("Reaction", 2, 2),
+    GAME_TICTACTOE("Tic-Tac-Toe", 2, 2)
 }
 
 enum class ControlTileType(
@@ -352,7 +361,20 @@ data class LauncherSettings(
     val autoBackupIntervalHours: Int = 0, // 0 = off, 24 = daily, 168 = weekly
     val lastAutoBackupMillis: Long = 0L,
     val lastAutoBackupStatus: String = "Never",
-    val autoBackupPermissionRevoked: Boolean = false
+    val autoBackupPermissionRevoked: Boolean = false,
+    // Everything Launcher-inspired optional styles, dock, drawer & privacy settings
+    val materialStyle: SurfaceMaterialStyle = SurfaceMaterialStyle.STANDARD,
+    val glowMode: GlowMode = GlowMode.OFF,
+    val glowColorHex: Long = 0xFFD71921,
+    val cornerShapeMode: CornerShapeMode = CornerShapeMode.ROUND,
+    val dockMode: DockMode = DockMode.APPS_ONLY,
+    val dockHiddenPagesCsv: String = "",
+    val drawerAutoKeyboard: Boolean = false,
+    val drawerFoldersEnabled: Boolean = false,
+    val onlineCategoryLookupEnabled: Boolean = false,
+    val onlineAlbumArtEnabled: Boolean = false,
+    val recentWidgetsCsv: String = "",
+    val twoFingerPrivateSpaceEnabled: Boolean = false
 )
 
 @Immutable
@@ -398,7 +420,8 @@ enum class ActiveOverlay {
     AWAY_TIME,
     CAPTURE,
     COLLECTOR,
-    DYNAMIC_ISLAND
+    DYNAMIC_ISLAND,
+    PRIVACY
 }
 
 enum class PermissionKind(val title: String, val description: String, val isRuntime: Boolean) {
@@ -456,6 +479,11 @@ enum class PermissionKind(val title: String, val description: String, val isRunt
         "Display Over Other Apps",
         "Lets the Dynamic Island pill float around the front camera above other apps. Touch-through when idle.",
         false
+    ),
+    CALENDAR(
+        "Calendar",
+        "Optional permission to display today's and tomorrow's events in the Calendar widget, Feed, and Dock panel.",
+        true
     )
 }
 

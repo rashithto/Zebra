@@ -182,4 +182,89 @@ class EnhancementsTest {
         assertTrue(com.example.services.AppTimerManager.isSnoozed(pkg, now + 60_000L))
         assertFalse(com.example.services.AppTimerManager.isSnoozed(pkg, now + 6 * 60_000L))
     }
+
+    @Test
+    fun typographicClockFormatsWordsAccurately() {
+        val quarterPast = com.example.services.TypographicClockFormatter.format(17, 15).lowercase()
+        assertTrue("Expected 'quarter past five', got '$quarterPast'", quarterPast.contains("quarter past five"))
+        val halfPast = com.example.services.TypographicClockFormatter.format(9, 30).lowercase()
+        assertTrue("Expected 'half past nine', got '$halfPast'", halfPast.contains("half past nine"))
+        val oClock = com.example.services.TypographicClockFormatter.format(12, 0).lowercase()
+        assertTrue("Expected 'twelve o'clock', got '$oClock'", oClock.contains("twelve"))
+    }
+
+    @Test
+    fun miniGames2048AndTicTacToeLogic() {
+        val (slid, score) = com.example.services.MiniGamesLogic.slideLineLeft(intArrayOf(2, 2, 4, 0))
+        assertEquals(listOf(4, 4, 0, 0), slid.toList())
+        assertEquals(4, score)
+
+        val (slid2, score2) = com.example.services.MiniGamesLogic.slideLineLeft(intArrayOf(0, 2, 0, 2))
+        assertEquals(listOf(4, 0, 0, 0), slid2.toList())
+        assertEquals(4, score2)
+
+        val winBoard = listOf("X", "X", "X", "", "O", "", "O", "", "")
+        assertEquals("X", com.example.services.MiniGamesLogic.checkTicTacToeWinner(winBoard))
+
+        val blockBoard = listOf("X", "X", "", "O", "", "", "", "", "")
+        assertEquals(2, com.example.services.MiniGamesLogic.bestAiMove(blockBoard))
+
+        val playableGrid = intArrayOf(
+            2, 4, 2, 4,
+            4, 2, 4, 2,
+            2, 4, 2, 4,
+            4, 2, 4, 4
+        )
+        assertTrue(com.example.services.MiniGamesLogic.has2048Moves(playableGrid))
+        val lockedGrid = intArrayOf(
+            2, 4, 2, 4,
+            4, 2, 4, 2,
+            2, 4, 2, 4,
+            4, 2, 4, 2
+        )
+        assertFalse(com.example.services.MiniGamesLogic.has2048Moves(lockedGrid))
+        assertNull(com.example.services.OnlineCategoryLookup.getCached("com.nonexistent.pkg"))
+    }
+
+    @Test
+    fun everythingStyleAndDockSettingsRoundTrip() {
+        val defaults = LauncherSettings()
+        assertEquals(com.example.data.SurfaceMaterialStyle.STANDARD, defaults.materialStyle)
+        assertEquals(com.example.data.GlowMode.OFF, defaults.glowMode)
+        assertEquals(com.example.data.CornerShapeMode.ROUND, defaults.cornerShapeMode)
+        assertEquals(com.example.data.DockMode.APPS_ONLY, defaults.dockMode)
+        assertFalse(defaults.drawerAutoKeyboard)
+        assertFalse(defaults.drawerFoldersEnabled)
+        assertFalse(defaults.onlineCategoryLookupEnabled)
+        assertFalse(defaults.onlineAlbumArtEnabled)
+        assertFalse(defaults.twoFingerPrivateSpaceEnabled)
+
+        val custom = LauncherSettings(
+            materialStyle = com.example.data.SurfaceMaterialStyle.LIQUID_GLASS,
+            glowMode = com.example.data.GlowMode.STRONG,
+            glowColorHex = 0xFF4FC3F7L,
+            cornerShapeMode = com.example.data.CornerShapeMode.SQUIRCLE,
+            dockMode = com.example.data.DockMode.APPS_MUSIC,
+            dockHiddenPagesCsv = "1,2",
+            drawerAutoKeyboard = true,
+            drawerFoldersEnabled = true,
+            onlineCategoryLookupEnabled = true,
+            onlineAlbumArtEnabled = true,
+            recentWidgetsCsv = "TYPOGRAPHIC_CLOCK,PHOTOS",
+            twoFingerPrivateSpaceEnabled = true
+        )
+        val restored = SettingsStore.parseSettings(SettingsStore.serializeSettings(custom))
+        assertEquals(com.example.data.SurfaceMaterialStyle.LIQUID_GLASS, restored.materialStyle)
+        assertEquals(com.example.data.GlowMode.STRONG, restored.glowMode)
+        assertEquals(0xFF4FC3F7L, restored.glowColorHex)
+        assertEquals(com.example.data.CornerShapeMode.SQUIRCLE, restored.cornerShapeMode)
+        assertEquals(com.example.data.DockMode.APPS_MUSIC, restored.dockMode)
+        assertEquals("1,2", restored.dockHiddenPagesCsv)
+        assertTrue(restored.drawerAutoKeyboard)
+        assertTrue(restored.drawerFoldersEnabled)
+        assertTrue(restored.onlineCategoryLookupEnabled)
+        assertTrue(restored.onlineAlbumArtEnabled)
+        assertEquals("TYPOGRAPHIC_CLOCK,PHOTOS", restored.recentWidgetsCsv)
+        assertTrue(restored.twoFingerPrivateSpaceEnabled)
+    }
 }
